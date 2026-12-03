@@ -123,3 +123,133 @@ A read-only survey (2026-11-15) of `core/src/`, `supabase/functions/`, `supabase
 3. **No single-device revoke and no sign-in guarantee (items 5, 8):** the only revoke is "reset everything", and whether a new sign-in ends the other devices' sessions is unverified (it did on staging).
 
 `cargo test` (core/): 564 passed, 0 failed.
+
+## Parity with iOS (2026-12-03)
+
+Written by LIME-617 at the end of MAC NIGHT 1 (read-only: no code was changed). **How to read the status column:** ✅ = reachable on the Mac **and seen in this audit's own launch** (window-only screenshot in `docs/design/mac/`, or the listed AX read); 🟡 = the code is in the Mac target and compiles, but nobody has run it on the Mac (I did not open it: some need a second account, a camera, a post, a call, or a write to staging, which this night must not do); ❌ = not reachable on the Mac today, or known broken; ➖ = not meant for the Mac. **Nothing here was fixed.** The Mac app is `ios/Lime` compiled as it is, plus `mac/Lime` (the window, sidebar, dock, menu bar); "reach" says which entry gets you there.
+
+Seen in the audit's launch (Ada Mac test sign-in, Debug build): the Messages list with Ben Mac and Cleo Mac, a chat open (Ben Mac: bubbles, header with search and video buttons, composer with +, emoji, Aa, voice), the dock and its three sections, call list (empty), jam page (empty feed), New Message sheet, Settings sheet (and Linked devices), About, Search screen. Screenshots: `docs/design/mac/615-*.png`, `613-*.png`, `614-*.png`, `616-settings-linked-devices.png`, `617-chat.png`.
+
+### Window, navigation, menu bar (Mac-only code in `mac/Lime`)
+
+| area | feature | Mac status | how to reach | note |
+|---|---|---|---|---|
+| Window | Sidebar + detail, 720×480 minimum | ✅ | the window | `HStack`, not `NavigationSplitView` (macOS 26 floats its sidebar over the detail) |
+| Dock | Unread and missed-call badges | 🟡 | dock | no unread chat or missed call on the test account, so no badge was seen; the shortcuts ⌘1/2/3 were not pressed |
+| Window | Sidebar hide/show | 🟡 | View > Hide Sidebar (⌃⌘S) | menu item exists; not toggled in the audit |
+| Dock | link · call · jam, ⌘1/2/3 | ✅ (dock and the View menu items by name) | sidebar bottom; View menu | no unread chat on the test account, so no badge was seen |
+| Menu | lime > About lime, Settings… ⌘, | ✅ (by name) | lime menu | ⌘, itself not pressed |
+| Menu | New Message ⇧⌘N, Next/Previous Chat ⌘] ⌘[ | ✅ (New Message, Next Chat by name) | Chat menu | ⌘N is taken by the system's hidden New Window on Catalyst (LIME-615) |
+| Menu | Find Messages… ⌘F | ✅ (by name) | Edit menu | opens the section's search |
+| Menu | Lock lime, Sign out | ❌ | n/a | not in any menu; iOS has them in Settings and Account |
+| Menu | Help items | ❌ | Help menu is the system's, empty | |
+| Mac idiom | Window restoration (last chat, section, size) | ❌ | n/a | the selection is `@State`; every launch starts on link, "Choose a chat" |
+| Mac idiom | Multiple windows (File > New Window) | ❌ | n/a | the "new" slot was emptied; a second window would share one store and one path (not tried) |
+| Mac idiom | Dock icon badge (unread) | 🟡 | n/a | `NotificationCoordinator` sets `applicationIconBadgeNumber`; not looked at |
+| Mac idiom | Handoff | ❌ | n/a | no `NSUserActivity` in iOS either |
+| Mac idiom | Touch Bar, Services, spelling panel | ➖ | | |
+
+### Messages (`Features/Messages`, `Common`)
+
+| area | feature | Mac status | how to reach | note |
+|---|---|---|---|---|
+| Messages | Conversation list (avatar, name, time, preview, unread count, pinned first) | ✅ | link section | `ConversationRow`, in a Mac list |
+| Messages | Requests row and screen | ✅ (row, seen earlier in LIME-605; absent in this launch: no requests) | list top; `RequestsView` in the detail | `MacRequestsRow` is a Mac copy (ask 11) |
+| Messages | Compose (New Message sheet: Find by Username/Email, New Group, A–Z list, lookup field) | ✅ (sheet seen) | compose button, Chat > New Message | sheet is a small card; typing, lookup, group creation not run |
+| Messages | Search (people, chats, messages, jam) | ✅ (screen seen, no query typed) | search field, ⌘F | copy says "this iPhone" |
+| Messages | Swipe actions: mute, delete, pin, mark unread | ❌ | n/a | `MessagesView`'s list rows only; no context menu on the Mac list either |
+| Messages | Chat filters, empty/banner states, offline banner | ❌ | n/a | not in `MacMessagesList` |
+| Messages | Status sheet (do not disturb, hours, status) | 🟡 | profile (avatar) on iOS; no avatar button on the Mac | the Mac has no entry to "Your profile" except a profile pushed from a chat |
+| Messages | In-app message banner (`IncomingBannerView`) | ❌ | n/a | not hosted in `MacRootView` (system notifications only) |
+| Messages | FloatingPlus (+) long-press to emergency | ➖ | n/a | Debug-only on iOS |
+
+### Chat (`Features/Chat`, `Attachments`, `Photos`)
+
+| area | feature | Mac status | how to reach | note |
+|---|---|---|---|---|
+| Chat | Open a chat, read, bubbles, times, Sent, day headings, sender label | ✅ | select a row, ⌘] | seen: 617-chat.png |
+| Chat | Composer text, rich text (Aa), emoji, +, voice message button | ✅ (visible); 🟡 (typing/formatting) | bottom of the chat | Return sends since SYNC-M1 per the user's decision; Shift/Option-Return newline |
+| Chat | Send a message | ✅ | `mac/test.sh` (UI test) | the test's last run: failed at XCTest set-up tonight (LIME-615), passed on 2026-11-18 |
+| Chat | Search in chat | 🟡 | magnifier in the chat header | not pressed |
+| Chat | Call buttons (voice/video) in the chat header | 🟡 | video button seen | would start a real call: not pressed |
+| Chat | Reactions, reply, thread, edit, delete, forward, copy, speak | 🟡 | message long-press on iOS; right-click/long-click on the Mac | context menu behaviour on the Mac not tried |
+| Chat | Links and previews, opening a URL | 🟡 | `openURL` in `MessageText` | opens in the default browser |
+| Chat | Mentions | 🟡 | type @ | not tried |
+| Chat | Drag and drop of files, photos, text into the chat | ❌ | n/a | no `onDrop`/`dropDestination` anywhere; Mac-only gap |
+| Chat | Paste (text, images) into the composer | 🟡 | ⌘V | `RichComposer` handles paste; images/files not tried |
+| Chat | Attach: photos, camera, files, GIFs, stickers, voice, video messages (`AddSheet`) | 🟡 | + button | PHPicker/file importer exist; camera and mic need the new entitlements (LIME-613); permission text exists; not opened (a permission prompt would be another app's window) |
+| Chat | Quick Look / Save As for attachments | 🟡 | `QLPreview` in `AttachmentViews` | no Save As (no `fileExporter`); Mac-only gap |
+| Chat | Photo viewer, zoom, crop | 🟡 | tap a photo | not tried |
+| Chat | Transcripts, captions (`SFSpeechRecognizer`) | 🟡 | | needs speech permission; not tried |
+| Chat | Chat look / appearance per chat | 🟡 | chat details | not tried |
+| Chat | Thread screen | 🟡 | `ThreadTarget` destination exists | |
+| Chat | Keyboard: ⌘↑/↓ between chats, Tab between panes, arrow keys in the list | ❌ | n/a | only ⌘[ / ⌘]; arrows work in the Messages list (a `List`) |
+
+### Groups, profiles, invite, moderation
+
+| area | feature | Mac status | how to reach | note |
+|---|---|---|---|---|
+| Groups | Group chats, group details, members, group photo | 🟡 | `GroupTarget` destination exists in all three stacks | no group on the test account |
+| Profile | Someone's profile (`ProfileView`) | 🟡 | `ProfileRoute` destination exists | |
+| Profile | Your profile / edit profile / photo | 🟡 | no avatar button on the Mac; Settings > profile card | the Settings card opens it |
+| Invite | Invite a teacher (share link, QR, scan) | 🟡 | New Message sheet; Settings > My QR | QR scan needs the camera (entitlement added in 613) |
+| Moderation | Report a message/person (`ReportSheet`), blocked list | 🟡 | message menu; Settings > Privacy > Blocked | |
+| Moderation | Moderator screen | 🟡 | Settings (moderators only) | |
+
+### Calls (`Features/Calls`)
+
+| area | feature | Mac status | how to reach | note |
+|---|---|---|---|---|
+| Calls | Call history (All/Missed, filters, grouped rows, "No calls yet", New call) | ✅ (empty state) | call section | rows, filters, swipe delete not seen |
+| Calls | New call sheet | 🟡 | "+" or New call button | would not place a call by itself; not opened |
+| Calls | 1:1 call screen, group call screen, minimise/mini player, incoming banner | 🟡 | start from a chat/row | hosted in the Mac root (LIME-613) but never run; the covers present as modals over the window; camera/mic entitlements added, untested; **a full-screen call on a Mac window may look wrong** |
+| Calls | Call settings (ring, hours) | 🟡 | Settings > Calls | |
+
+### jam (`Features/Jam`)
+
+| area | feature | Mac status | how to reach | note |
+|---|---|---|---|---|
+| jam | jam page (header, filter pills, feed, empty state) and the sidebar choices | ✅ (empty feed) | jam section | |
+| jam | Open a post, article reader, series, comments, likes, saved | 🟡 | tap a card | no post on the test account; readers present full screen |
+| jam | Compose a post, article editor, podcast recorder, drafts, co-edit, handover | 🟡 | "+" on the jam page | writes to staging: not tried |
+| jam | Discover, subscribe, a jam's/band's profile, org screens | 🟡 | Discover pill, a card's byline | |
+| jam | Podcast player, audio mini player | 🟡 | | |
+| jam | Search in jam | 🟡 | magnifier in the jam header | |
+
+### Settings, About, account (`Features/Settings`, `About`)
+
+| area | feature | Mac status | how to reach | note |
+|---|---|---|---|---|
+| Settings | Settings sheet (profile card, Account, Privacy, Emergency, Storage, …) | ✅ | lime > Settings… | seen; small sheet card, list scrolls |
+| Settings | Linked devices list | ✅ | Settings > Linked devices | **shows "Link a device" and "Enter the code" on the Mac: asks 8** |
+| Settings | Account (email, password change, delete account) | 🟡 | Settings > Account | |
+| Settings | Privacy, Blocked, Keys | 🟡 | Settings | |
+| Settings | Notifications, Sounds, Calls, Work hours | 🟡 | Settings | notification permission prompt would appear |
+| Settings | Appearance (light/dark), Text size, Background, Customize | 🟡 | Settings > Customize | the Mac window honours `lime.appearance` (seen via a launch argument: dark works) and lime's own text size is applied at the root |
+| Settings | App icon | ➖ | | alternate icons are an iOS feature; the row still shows on the Mac |
+| Settings | Storage, My GIFs, Links, My QR | 🟡 | Settings | |
+| Settings | **Move to a new phone** (`SettingsRoute.moveToNewPhone` → `MoveOldPhoneScreen`) | 🟡 (not looked at) | Settings, if the row shows | it is in the shared Settings; a Mac must not act as the old phone (it has no master key), so the row and the route should be hidden on a computer: to check in the morning, then an ask for plot-iOS |
+| Settings | Emergency settings | 🟡 | Settings > Emergency | the Mac has no emergency action outside Settings (by design: nothing in the menu bar) |
+| About | About lime (versions, self-test, storage encrypted) | ✅ | lime > About lime | developer lines and "Load sample chats" show in Debug only |
+| Account | Sign in on the Mac (production) | ❌ | n/a | LIME-616 stopped: needs a computer-safe sign-in (ask 7). Debug has "Use a test account" |
+| Account | Link this Mac to a phone (QR, code) | ❌ | n/a | same |
+| Account | Lock lime (Touch ID / passcode), blur when away | 🟡 | n/a | `AppLock` uses `LAContext` and `LockWindow`; the Mac has no menu or setting entry audited; not tried |
+| Account | Sign out | 🟡 | Settings > Account / About | the About sheet's "Sign out" is visible |
+
+### Emergency, Onboarding, Move, mesh
+
+| area | feature | Mac status | how to reach | note |
+|---|---|---|---|---|
+| Emergency | Emergency sheet, alerts, banners | 🟡 | Settings > Emergency | not opened (no sending of alerts); nothing in the menu bar |
+| Onboarding | Sign up, sign in, code, profile setup | ❌ | n/a | not hosted (and sign-up must not create keys on a computer, ask 7) |
+| Move | Move to this device / from this device | ❌ | n/a | not hosted; a Mac must offer only linking |
+| Mesh | Bluetooth nearby messages | ➖ | n/a | `MeshService` is not created on the Mac; the Settings > Account nearby row may still show |
+| Notifications | System banners, tap to open a chat, quiet hours | 🟡 | | tap opens the chat as a push over "Choose a chat" |
+
+### Mac-only gaps (iOS has no equivalent, but a Mac user expects them)
+
+Drag and drop into the chat; Save As and "Show in Finder" for attachments; right-click menus on messages and on list rows (mute, pin, delete); window restoration; multiple windows; a Dock-menu; arrow-key and ⌘-key navigation between chats; ⌘, ⌘F ⇧⌘N were added tonight; a "Lock lime" menu item; Edit > Find in a chat; a profile/avatar entry in the sidebar; Mac sizes for sheets; Notification Center actions (reply inline).
+
+### Suggested order (top 10 by value to a teacher on a Mac)
+
+In `TEND-MAC.md` under LIME-617 "For plot:".
