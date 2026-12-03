@@ -281,3 +281,66 @@ For plot: **Suggested order (top 10 gaps by value to a teacher on a Mac, one bri
 8. **jam with content on the Mac:** open a post and an article, the readers as modals, compose and the podcast recorder (needs an account that follows someone; a staging-writes brief).
 9. **Window restoration and multiple windows:** reopen on the last section and chat; decide whether File > New Window exists (one store, one path today).
 10. **The Messages list's missing states:** filters, empty and offline banners, the in-app message banner, group and chat details from the list.
+
+## MAC NIGHT 1 morning notes (2026-12-03)
+
+Started 2026-12-03 00:00 local, finished about 01:00 (the 06:30 cutoff was not reached; the chain ran straight through). One failure to report: **LIME-616 stopped** (a security reason, not a build failure); the chain continued to 617 as the brief says. `mac` is pushed; `main` was not touched. Lane check: `git diff 5eaf6568 --stat -- ios/ android/ site/ supabase/ server/ core/` is empty. `cargo test --workspace` in `core/` after the merge: 595 + 36 + 12 passed, 0 failed.
+
+### Per brief
+
+| brief | result | hash |
+|---|---|---|
+| LIME-SYNC-M2 | **landed**: merge (35 commits, no conflicts), core rebuilt, selftest passed, Debug and Release 0 warnings, app opens as Ada Mac | merge `c0ad3b9c`, record `d1a2d933` |
+| LIME-612 | **landed**: the dock link · call · jam, View menu ⌘1/2/3 | `2e3123cb` |
+| LIME-613 | **landed**: call list in the column, detail pane stack, call screens hosted, camera and mic entitlements | `e458bace` |
+| LIME-614 | **landed**: jam page is the detail pane; sidebar lists the segments and Saved | `f10f8549` |
+| LIME-615 | **landed**: compose button, search field, Settings, About, Find, New Message; fixes an abort when a sheet opened from the root | `5350bb17` |
+| LIME-616 | **stopped at the survey, nothing built** (a computer could end up holding the master key; asks 7 and 8 for plot-iOS) | record `137caac6` |
+| LIME-617 | **landed**: the parity audit in `docs/mac.md`, the suggested order below | `cf738cb8` |
+
+### The user's morning checks (one action each)
+
+Build and open the app first: `cd ~/Sites/lime-mac/mac && ./run.sh` (Debug, signed in as Ada Mac; it makes no partner start). Then:
+
+1. **Open the window.** Correct: the Messages list shows Ben Mac and Cleo Mac (the stores still open after the merge). Shot: `sync-m2.png`.
+2. **Click link, call, jam in the dock.** Correct: the header changes (Messages, Calls, jam); the current button is darker, the others quiet grey; no lime fill. Shots: `612-link-light.png`, `612-link-dark.png`.
+3. **Press ⌘2, ⌘3, ⌘1.** Correct: the same switch as the clicks (the shortcuts were not pressed tonight, only the menu items by name).
+4. **On call:** look at the list. Correct: "All | Missed", "No calls yet", "New call" button, a round "+"; the right pane says "Choose a call". Do not press New call's call buttons. Shots: `613-call-list-light.png`, `613-call-list-dark.png`.
+5. **On jam:** click Articles, Posts, Saved in the sidebar. Correct: the page's own pills follow your click; "No articles match" with Clear filters. Shots: `614-jam-light.png`, `614-jam-dark.png`, `614-jam-articles-light.png`.
+6. **Click the pencil next to "Messages".** Correct: New Message opens (Find by Username, Find by Email, New Group, A to Z list). Close it with the X; send nothing. Shot: `615-new-message.png`.
+7. **Click the Search field, then press ⌘F.** Correct: the search screen opens in the right pane with its own field. Shots: `615-header-light.png`, `615-search.png`.
+8. **Press ⌘, then open Linked devices.** Correct: Settings opens; Linked devices lists "This device". Look at the two buttons "Link a device" and "Enter the code": they should not be on a Mac (ask 8); do not press them. Shots: `615-settings.png`, `616-settings-linked-devices.png`.
+9. **lime menu > About lime; Chat menu > New Message (⇧⌘N).** Correct: About shows versions and "Encryption self-test: passed"; New Message opens. Shot: `615-about.png`.
+10. **Select Ben Mac.** Correct: the chat looks as before (no Back, a gap under the composer). Shot: `617-chat.png`.
+11. **Switch the Mac to dark** (System Settings > Appearance). Correct: dock, call list, jam list and sheets are readable in dark (light and dark of the new screens were only shot for the dock, call list and jam).
+12. **Run `mac/test.sh` once** (it starts Ben's partner: today's count is 1 for Ben). It failed tonight before any test step with "Timed out while enabling automation mode" (XCTest set-up), so the dock's effect on the UI test is unproven. Correct: TEST SUCCEEDED and the partner log shows "answered a message".
+
+### LIME-616 for the user to decide (the brief's morning table, adjusted)
+
+Nothing to try with a phone today: 616 was not built. The table in "## LIME-616" is for when it lands. **A decision is yours:** should the Mac's sign-in be the same email sign-in as the phone's (then plot-iOS adds the computer-only guard in ask 7), or a pairing that starts on the phone so the signed-out Mac can show the QR with no sign-in at all (the core and server must support that)?
+
+### Decisions I made (nobody to ask)
+
+1. LIME-614: the whole detail pane hosts `JamPage`; the sidebar lists All, Posts, Articles, Podcasts, Drafts, Discover (when open posts are on) and Saved; **no "My jams" row** (iOS has no such control).
+2. LIME-615: **New Message is in the Chat menu with ⇧⌘N, not File with ⌘N** (⌘N and the File "new" slot are unusable on Catalyst); the "search field" is a button that opens the search screen (the real field is on that screen); search is also on the call section; no emergency item anywhere.
+3. LIME-613: the call detail's pushed chats keep their Back (the "root chat" the brief mentions does not exist: the root is "Choose a call"; the pane-root value is for chats that are a pane's root). Entitlements added: audio-input and camera. I did not host `IncomingBannerView` (the message banner).
+4. LIME-615: sheets and covers presented from the Mac root get `store`, `session`, `notifications` and `nav` passed by name (the app aborted without it). `presentationSizing(.page)` was tried and removed (no effect).
+5. LIME-612: the dock hides its counts at accessibility text sizes, as the brief says; call section's sidebar uses the theme background (not the sidebar wash) so iOS's list looks right.
+6. LIME-616: stopped on a security ground (rule 9's exception), without building the "Link to your phone" host, because there is no safe way in `mac/` alone.
+7. LIME-SYNC-M2: the first Debug and Release builds included the 612 dock code (written while the core tests ran); a compile error from the merge would still have shown.
+8. LIME-615: one optional `mac/test.sh` run was used (Ben's first partner start today); not repeated after its XCTest set-up failure.
+
+### Every "For plot:" collected
+
+- **SYNC-M2:** nothing needed from plot-iOS; the Catalyst patch mechanism stays dropped. Merge plus a rebuild took about 25 minutes wall-clock.
+- **612:** `TabSymbols`/`TabNames` being internal was enough; the call badge clears when the call section opens (`markMissedSeen` in `select`).
+- **613:** the iOS 26 toolbar header (`rootHeader`) is invisible in a bare Mac column (search from 615; a "Your profile" entry is missing); entitlements added: audio-input, camera; if `fullScreenCover(CallView)` looks wrong in a Mac window, a Mac-only presentation is a later brief (nobody has seen it).
+- **614:** a fresh Mac sees the empty jam feed (a staging-writes brief needed for content); the page keeps its pills, so a later brief could hide them on the Mac (needs an `ios/` flag); the readers present as full-screen covers: look with a post open.
+- **615:** "iPhone" strings on the Mac need a device-name helper (ask for plot-iOS); sheets keep the iPhone card size (a Mac sizing is a later brief and may need `ios/` to drop `presentationDetents([.large])`); Emergency stays inside Settings.
+- **616:** asks 7 and 8 (a computer-only guard in sign-in; hide Link a device on a computer); the decision above.
+- **617:** the suggested order (top 10) is in "## LIME-617".
+- **Open since LIME-610:** the `send-button` flake right after a fresh `handover.sh` (twice); a later brief could wait for the composer to be ready.
+
+### Screenshots (all window-only, in `docs/design/mac/`)
+
+`sync-m2.png`, `612-link-light.png`, `612-link-dark.png`, `612-call.png` (the old placeholder, now replaced by 613), `612-jam.png` (the old placeholder, now replaced by 614), `613-call-list-light.png`, `613-call-list-dark.png`, `614-jam-light.png`, `614-jam-dark.png`, `614-jam-articles-light.png`, `615-header-light.png`, `615-settings.png`, `615-new-message.png`, `615-about.png`, `615-search.png`, `616-settings-linked-devices.png`, `617-chat.png`. No other app's content was captured; no click or key was sent by screen position (AX actions and menu items by name only; one attempted Esc keystroke through System Events was refused by the permission system and not retried).
