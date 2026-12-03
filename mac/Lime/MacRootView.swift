@@ -3,6 +3,7 @@ import SwiftUI
 /// The Mac window: signed out → the "links to your phone" screen; signed in → the Messages list beside the selected chat.
 struct MacRootView: View {
     @Environment(AccountSession.self) private var session
+    @Environment(ConversationStore.self) private var store
 
     var body: some View {
         Group {
@@ -12,6 +13,17 @@ struct MacRootView: View {
             case .signedIn: MacSignedInView()
             }
         }
+        // Calls (as iOS's RootView hosts them): the notice, an incoming group call, the group invite, and the call screens.
+        .alert("Call", isPresented: Binding(get: { store.calls.notice != nil }, set: { if !$0 { store.calls.notice = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: { Text(store.calls.notice ?? "") }
+        .alert("Group call", isPresented: Binding(get: { store.groupCalls.notice != nil }, set: { if !$0 { store.groupCalls.notice = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: { Text(store.groupCalls.notice ?? "") }
+        .overlay(alignment: .top) { GroupIncomingBanner() }
+        .sheet(isPresented: Binding(get: { store.groupCalls.invite != nil && !store.groupCalls.inCall }, set: { if !$0 { store.groupCalls.dismissInvite() } })) { GroupInviteSheet() }
+        .fullScreenCover(isPresented: Binding(get: { store.groupCalls.inCall && !store.groupCalls.minimized }, set: { _ in })) { GroupCallView() }
+        .fullScreenCover(isPresented: Binding(get: { store.calls.inCall && !store.calls.minimized }, set: { _ in })) { CallView() }
     }
 }
 
@@ -56,7 +68,10 @@ private struct MacSignedInView: View {
                 MacSidebar()
                     .frame(width: 320)
                     // The wash and the hairline run the full height of the window, through the title-bar area (the list itself stays below it).
-                    .background(Theme.surface.opacity(0.5).ignoresSafeArea())
+                    .background {
+                        // Link: a soft wash. Call: the theme background, as iOS's call list draws it (so the header and the dock match the list).
+                        if store.section == .call { ThemeBackgroundView().ignoresSafeArea() } else { Theme.surface.opacity(0.5).ignoresSafeArea() }
+                    }
                 Divider().ignoresSafeArea(edges: .vertical)
             }
             MacDetail()
@@ -79,6 +94,18 @@ private struct MacSignedInView: View {
             }
         }
         .task { await notifications.refreshAuthorization() }
+        .onAppear {
+            // Minimising a group call opens that group's chat (unless it is already open), as on the phone.
+            let store = store, notifications = notifications
+            store.groupCalls.isViewingChat = { notifications.viewing?.conversationID == $0 }
+            store.groupCalls.onMinimize = { conversationID in
+                guard notifications.viewing?.conversationID != conversationID else { return }
+                store.select(.link)
+                var path = NavigationPath()
+                path.append(conversationID)
+                store.path = path
+            }
+        }
     }
 }
 
@@ -93,7 +120,10 @@ private struct MacSidebar: View {
                 .accessibilityAddTraits(.isHeader)
             switch store.section {
             case .link: MacMessagesList()
-            case .call, .jam: Spacer(minLength: 0)
+            case .call:
+                // iOS's call history as it is, in this column. It paints the theme background itself, so the sidebar's wash is off on this section.
+                CallHistoryView()
+            case .jam: Spacer(minLength: 0)
             }
             MacDock()
         }
@@ -238,13 +268,34 @@ private struct MacDetail: View {
         @Bindable var store = store
         switch store.section {
         case .link: linkDetail
-        case .call, .jam: placeholder
+        case .call: callDetail
+        case .jam: placeholder
         }
     }
 
-    /// Until the section's own brief lands (LIME-613 calls, LIME-614 jam).
+    /// What is opened from the call list: the same destinations as iOS's call tab, on `store.callPath`, with the mini player for a call in progress.
+    private var callDetail: some View {
+        @Bindable var store = store
+        return NavigationStack(path: $store.callPath) {
+            Text("Choose a call").font(Theme.title).foregroundStyle(Theme.textSecondary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity).limeBackground()
+                .callMiniPlayerInset()
+                .navigationDestination(for: CallSearchRoute.self) { _ in MessageSearchScreen(callsFirst: true).callMiniPlayerInset() }
+                .navigationDestination(for: Conversation.ID.self) { ChatView(conversationID: $0).environment(\.chatIsPaneRoot, true) }
+                .navigationDestination(for: ChatTarget.self) {
+                    ChatView(conversationID: $0.conversationID, focusMessageID: $0.messageID, focusWords: $0.words).environment(\.chatIsPaneRoot, true)
+                }
+                .navigationDestination(for: ThreadTarget.self) { ThreadView(target: $0).limeBack() }
+                .navigationDestination(for: GroupTarget.self) { GroupDetailsView(target: $0).callMiniPlayerInset() }
+                .navigationDestination(for: ProfileRoute.self) { ProfileView(route: $0).callMiniPlayerInset() }
+                .navigationDestination(for: OrgRoute.self) { OrgProfileView(route: $0).callMiniPlayerInset() }
+                .navigationDestination(for: SharedListRoute.self) { SharedListView(route: $0).callMiniPlayerInset().limeBack() }
+        }
+    }
+
+    /// Until the jam's brief lands (LIME-614).
     private var placeholder: some View {
-        Text(store.section == .call ? "calls are coming to the Mac" : "jam is coming to the Mac")
+        Text("jam is coming to the Mac")
             .font(Theme.title).foregroundStyle(Theme.textSecondary)
             .frame(maxWidth: .infinity, maxHeight: .infinity).limeBackground()
     }
