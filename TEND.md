@@ -11474,3 +11474,14 @@ Debug build for device, automatic signing, `-allowProvisioningUpdates`: Xcode fe
 **Likely cause (not confirmed):** a new device appeared on the team's device list, **"Valene!" (iPhone 13 Pro, `00008110-001A650E0279801E`, shown as unavailable)**, and a free team seems to keep only a few devices, so the profile regenerated without the iPad and Jean's phone. I did not try to re-add devices (building with the iPad as the destination would change the team's device list and could push another phone out), and did not touch anything else.
 
 **Needs you:** decide which devices the free team should keep (Xcode → Settings → Accounts, or developer.apple.com → Devices): remove "Valene!" if it should not be there, then connect the iPad (and Jean's phone, unlocked) and re-run this brief; or move to a paid team/TestFlight, which ends the weekly expiry (the 13 mini's copy stops opening on **2026-12-09/10** unless renewed).
+
+## Install: iPad back on the profile (2026-12-03, main at `0b183318`)
+**Survey:** before, the profile listed 2 devices: the 13 mini (`…651D23647801E`) and "Valene!" (`…1A650E0279801E`). No tool I have lists or removes a free team's registered devices (`devicectl` only knows connected/paired phones; a free team has no developer.apple.com Devices page; Xcode's Accounts pane shows no devices), so I could not count free slots or remove anything. **Valene's phone was not touched or removed.** It turned out not to be needed.
+
+**Change:** rebuilt current main with `-allowProvisioningUpdates -allowProvisioningDeviceRegistration` and the iPad as the destination: the free team accepted the iPad with no slot error. **New profile (created 2026-12-03 14:22 UTC) expires 2026-12-10 14:22 UTC (Thu 2026-12-10 09:22 EST).** It lists **4 devices:** Valene's phone, the **iPad (4)** (`…001E699A2168801E`), the **13 mini**, and one `00006000-001268A63662801E` (looks like a Mac, probably the dev machine). **Jean's 12 mini is not in it.** (If Jean's phone is wanted, connect it unlocked and build with it as the destination the same way; it may need a slot freed.)
+
+**Installed over the top on the iPad** (no uninstall, nobody signed out): installed; its data is still there (`lime.db`, 39 MB). The 13 mini still holds the install from earlier today (profile expiring 2026-12-10 03:23 UTC, which lists it), so its copy opens; I did not touch it. Mary's phone and Valene's were not touched.
+
+**You: Trust the developer on the iPad** if it asks: Settings → General → VPN & Device Management → Apple Development: shem@chungrajoon.com → Trust. Then open lime; it should be signed in to the same account (I can't see the screen from here).
+
+**For plot:** weekly renewal again by **2026-12-10**. Re-adding a device only needed `-allowProvisioningDeviceRegistration` with that device connected.
