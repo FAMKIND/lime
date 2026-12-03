@@ -11463,3 +11463,14 @@ Installed **over** the existing app (no uninstall, nobody signed out):
 **Not confirmed:** whether lime opens signed in. Launching from here is refused on both phones that took the install: *"invalid code signature, inadequate entitlements or its profile has not been explicitly trusted by the user"*. **You need to trust it once on each phone:** Settings → General → VPN & Device Management → Apple Development: shem@chungrajoon.com → Trust, then open lime. The data was not touched, so it should open signed in to the same account; I could not see the screens from here, so please look.
 
 **For plot:** the profile lasts 7 days: the next expiry is **2026-12-01**. Rebuilding with `-allowProvisioningUpdates` and installing over the app each week keeps the data; a paid developer team or TestFlight (LIME-… the TestFlight brief) ends this.
+
+## Install: profile renewal (2026-12-03, main at `32bc0afd`)
+Debug build for device, automatic signing, `-allowProvisioningUpdates`: Xcode fetched a new profile ("iOS Team Provisioning Profile: com.famkind.lime", team `CZH2QUHB3Y`, same bundle id and certificate). **It expires 2026-12-10 03:23 UTC (Wed 2026-12-09 ~22:23 EST); created 2026-12-03 03:23 UTC.**
+
+- **13 mini** (`…651D23647801E`): **installed over the top** (no uninstall, nobody signed out).
+- **iPad (4)** (`…001E699A2168801E`): **install FAILED, stopped as briefed.** `0xe8008012: This provisioning profile cannot be installed on this device.` **The new profile lists only 2 devices and the iPad is not one of them.** Nothing was changed on the iPad (still on the expired build; its data is untouched).
+- **Jean's 12 mini** (`…348EC0E51003A`): not installed: "a connection to this device could not be established" (not unlocked/connected). **It is also not in the new profile.**
+
+**Likely cause (not confirmed):** a new device appeared on the team's device list, **"Valene!" (iPhone 13 Pro, `00008110-001A650E0279801E`, shown as unavailable)**, and a free team seems to keep only a few devices, so the profile regenerated without the iPad and Jean's phone. I did not try to re-add devices (building with the iPad as the destination would change the team's device list and could push another phone out), and did not touch anything else.
+
+**Needs you:** decide which devices the free team should keep (Xcode → Settings → Accounts, or developer.apple.com → Devices): remove "Valene!" if it should not be there, then connect the iPad (and Jean's phone, unlocked) and re-run this brief; or move to a paid team/TestFlight, which ends the weekly expiry (the 13 mini's copy stops opening on **2026-12-09/10** unless renewed).
