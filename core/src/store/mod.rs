@@ -84,6 +84,12 @@ pub enum StoreError {
     /// The server does not accept this session (a 401 or 403): it ended, was never fully verified,
     /// or this device was replaced. The person must sign in again.
     Unauthorized,
+    /// This device does not hold the account's master key (a computer linked to the account): what was asked needs a phone or tablet (LIME-341a).
+    MasterKeyNotOnDevice,
+    /// The account removed this device (LIME-342a: the server said 401 `revoked`): it can read nothing new, and the next open wipes its store.
+    DeviceRevoked,
+    /// The account already has 5 devices (LIME-342a: the server answered 409 `too_many_devices`): unlink one first.
+    TooManyDevices,
 }
 
 impl std::fmt::Display for StoreError {
@@ -105,6 +111,9 @@ impl std::fmt::Display for StoreError {
             StoreError::KeyMismatch => "a person's master key changed",
             StoreError::RateLimited => "too many requests; try again shortly",
             StoreError::Unauthorized => "the session ended; sign in again",
+            StoreError::MasterKeyNotOnDevice => "this device does not hold the account's master key",
+            StoreError::DeviceRevoked => "this device was removed from the account",
+            StoreError::TooManyDevices => "this account already has 5 devices; unlink one first",
         };
         f.write_str(text)
     }
@@ -457,6 +466,10 @@ impl LimeStore {
         if delivery::unshare(&conn, peer)? {
             let now = now_ms();
             delivery::rotate(&conn, now)?;
+            // The new key reaches my other devices (LIME-341a): one that kept the old one would put its hash back on the server at its next launch and
+            // lock every contact out of sealed sends. (Nothing with one device.)
+            let (key, _) = delivery::current(&conn, now)?;
+            crate::client::own_devices_enqueue(&conn, &serde_json::json!({ "kind": "setting", "name": "delivery_key", "key": vodozemac::base64_encode(&key) }))?;
             // The photo key is rotated with it: the person just blocked can no longer open my contacts-only photo
             // (the next delivery re-uploads it under the new key).
             photos::rotate_key(&conn, now)?;
@@ -651,14 +664,23 @@ impl LimeStore {
     pub fn set_pinned(&self, conversation_id: String, pinned: bool) -> Result<(), StoreError> {
         let conn = self.lock();
         let changed = conn.execute("UPDATE conversations SET is_pinned = ?2 WHERE id = ?1", params![conversation_id, pinned]).map_err(db_err)?;
-        if changed == 0 { Err(StoreError::NotFound) } else { Ok(()) }
+        if changed == 0 {
+            return Err(StoreError::NotFound);
+        }
+        // Pins follow me to my other devices (LIME-340b; nothing with one device).
+        crate::client::own_devices_enqueue(&conn, &serde_json::json!({ "kind": "setting", "name": "pin", "conversation": conversation_id, "on": pinned }))
+
     }
 
     /// Marks a conversation unread by hand (or read again); opening it reads it.
     pub fn set_marked_unread(&self, conversation_id: String, unread: bool) -> Result<(), StoreError> {
         let conn = self.lock();
         let changed = conn.execute("UPDATE conversations SET marked_unread = ?2 WHERE id = ?1", params![conversation_id, unread]).map_err(db_err)?;
-        if changed == 0 { Err(StoreError::NotFound) } else { Ok(()) }
+        if changed == 0 {
+            return Err(StoreError::NotFound);
+        }
+        crate::client::own_devices_enqueue(&conn, &serde_json::json!({ "kind": "setting", "name": "marked_unread", "conversation": conversation_id, "on": unread }))
+
     }
 
     /// Deletes a chat for me: its messages and files go from this phone and the chat leaves the list. A new message from the
@@ -829,6 +851,10 @@ impl LimeStore {
         migrations::run(&conn)?;
         // Calls recorded before they were chat messages (LIME-123) become messages.
         calls::backfill_call_messages(&conn)?;
+        // A device the account removed (LIME-342a) is wiped at its next open: nothing of the account stays on it.
+        if conn.query_row("SELECT value FROM device_state WHERE key = 'revoked'", [], |r| r.get::<_, String>(0)).optional().map_err(db_err)?.is_some() {
+            crate::client::wipe_all(&conn)?;
+        }
         Ok(Self {
             conn: Mutex::new(conn),
             pickle_key: crate::keys::derive_pickle_key(key),

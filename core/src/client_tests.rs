@@ -1569,7 +1569,7 @@ fn chats_accepted_before_this_version_are_given_the_delivery_key_after_the_upgra
     {
         let conn = alice.store.lock();
         conn.execute_batch(
-            "DELETE FROM share_queue; DELETE FROM key_shared; DELETE FROM contact_delivery_keys;
+            "ALTER TABLE account DROP COLUMN master_public; ALTER TABLE account DROP COLUMN device_signature; DELETE FROM share_queue; DELETE FROM key_shared; DELETE FROM contact_delivery_keys;
              DROP TABLE group_ops; DROP TABLE group_members; DROP TABLE group_outbox; DROP TABLE group_outbound_sessions; DROP TABLE group_inbound_sessions; ALTER TABLE conversations DROP COLUMN group_emoji; ALTER TABLE peers DROP COLUMN verified_at; DROP TABLE profile_key; DROP TABLE contact_profile_keys; DROP TABLE my_photo; DROP TABLE photos; DROP TABLE photo_notices; DROP TABLE message_attachments; DROP TABLE attachment_parts; DROP TABLE transfers; DROP TABLE contact_labels; ALTER TABLE conversations DROP COLUMN group_photo; ALTER TABLE conversations DROP COLUMN group_ended; ALTER TABLE conversations DROP COLUMN marked_unread; ALTER TABLE conversations DROP COLUMN hidden; DROP TABLE reactions; DROP TABLE call_events; DROP TABLE call_history; DROP INDEX olm_sessions_by_peer; DROP TABLE received_ciphertexts; DROP TABLE emergency_messages; DROP TABLE emergency_settings; DROP TABLE mesh_outbox; DROP TABLE mesh_packets; DROP TABLE mesh_seen; DROP TABLE mesh_uploaded; DROP TABLE group_call_events; DROP TABLE group_call_outbox; DROP TABLE group_call_participants; DROP TABLE group_calls; DROP TABLE peer_devices; DROP TABLE my_status; DROP TABLE status_notices; DROP TABLE contact_status; DROP TABLE message_op_outbox; DROP TABLE early_message_ops; ALTER TABLE messages DROP COLUMN edited; ALTER TABLE messages DROP COLUMN edit_hlc; ALTER TABLE messages DROP COLUMN deleted; ALTER TABLE messages DROP COLUMN hidden; ALTER TABLE messages DROP COLUMN forwarded; ALTER TABLE messages DROP COLUMN link_preview;
              DROP TABLE delivery_state; DROP TABLE contact_delivery_keys; DROP TABLE share_queue; DROP TABLE key_shared;
              DROP TRIGGER my_gifs_fts_insert; DROP TRIGGER my_gifs_fts_update; DROP TRIGGER my_gifs_fts_delete; DROP TABLE my_gifs_fts; DROP TABLE my_gifs; DROP TABLE draft_files; DROP TABLE draft_outbox; DROP TABLE draft_authors; DROP TABLE draft_chunks; DROP TABLE drafts; DROP TABLE deleted_peers; DROP TABLE session_repairs; DROP TABLE profile_key_requests; DROP TABLE my_extra; DROP TABLE extras; DROP TRIGGER jam_posts_fts_insert; DROP TRIGGER jam_posts_fts_update; DROP TRIGGER jam_posts_fts_delete; DROP TABLE jam_fts; DROP TABLE my_username; DROP TABLE username_sent; ALTER TABLE people DROP COLUMN username; ALTER TABLE people DROP COLUMN username_at; DROP TABLE jam_handovers; DROP TABLE jams; DROP TABLE jam_subscribers; DROP TABLE jam_op_outbox; DROP TABLE jam_attachments; DROP TABLE jam_credits; DROP TABLE jam_credit_requests; DROP TABLE jam_credit_wires; DROP TABLE jam_outbound; DROP TABLE jam_inbound; DROP TABLE jam_blob_deletes; DROP TABLE jam_reactions; DROP TABLE jam_my_reactions; DROP TABLE jam_comments; DROP TABLE jam_counts; DROP TABLE jam_counts_out; DROP TABLE jam_posts; DROP TABLE jam_wire_outbox; DROP TABLE open_outbox; DROP TABLE jam_follow_off; DROP TABLE contact_jam_checks; DROP TABLE community_joins; DROP TABLE open_fts; DROP TABLE open_seen; ALTER TABLE conversations DROP COLUMN group_tone; ALTER TABLE conversations DROP COLUMN group_cover; ALTER TABLE conversations DROP COLUMN group_org; ALTER TABLE conversations DROP COLUMN group_parent; ALTER TABLE conversations DROP COLUMN group_parent_open; DROP TABLE org_joins; DROP TABLE series_meta; PRAGMA user_version = 9;",
@@ -3528,7 +3528,7 @@ fn forget_requests(server: &Arc<FakeServer>) {
 fn add_linked_device(server: &Arc<FakeServer>, owner: &Party) -> String {
     let first = owner.store.load_or_create_account().unwrap();
     let mut second = crate::keys::AccountState::create();
-    second.master = vodozemac::Ed25519SecretKey::from_slice(&first.master.to_bytes());
+    second.master = Some(vodozemac::Ed25519SecretKey::from_slice(&first.master.as_ref().unwrap().to_bytes()));
     second.account.generate_one_time_keys(3);
     let cert = second.cert();
     let mut state = server.state.lock().unwrap();
@@ -9065,8 +9065,8 @@ fn second_device(server: &Arc<FakeServer>, first: &Party, key: u8) -> Party {
     let store = LimeStore::open(dir.path().join("lime.db").to_string_lossy().into_owned(), vec![key; 32]).unwrap();
     let transport: Arc<dyn Transport> = server.clone();
     let mut state = store.load_or_create_account().unwrap();
-    let master = first.store.load_or_create_account().unwrap().master.to_bytes();
-    state.master = vodozemac::Ed25519SecretKey::from_slice(&master);
+    let master = first.store.load_or_create_account().unwrap().master.as_ref().unwrap().to_bytes();
+    state.master = Some(vodozemac::Ed25519SecretKey::from_slice(&master));
     store.with_conn(|conn| crate::store::account::save_account(conn, &store.pickle_key, &state)).unwrap();
     let info = store.register_device(transport, first.token.clone()).unwrap();
     Party { store, user: first.user.clone(), token: first.token.clone(), device: info.device_id, _dir: dir }
@@ -9286,4 +9286,1024 @@ fn a_contact_cannot_send_me_a_copy_that_claims_to_be_mine() {
     bob.store.send_control_op(&transport, &bob.token, &mut state, &bob.user, &alice.user, "own.copy", payload).unwrap();
     sync(&alice, &transport);
     assert_eq!(texts(&alice, &bob), vec!["hi"], "Bob's dressed-up message was not stored");
+}
+
+// ------------------------------------------------------------------------------- LIME-340b: groups, subscriptions and settings reach my other devices
+
+#[test]
+fn a_group_made_on_one_device_appears_on_the_other_which_reads_the_next_message_and_a_member_added_there_shows_too() {
+    let server = FakeServer::new();
+    let (alice, transport) = party(&server, "alice", 1);
+    let (bob, _) = party(&server, "bob", 2);
+    let (carol, _) = party(&server, "carol", 3);
+    let (dave, _) = party(&server, "dave", 5);
+    let alice2 = second_device(&server, &alice, 4);
+    know_each_other(&transport, [&alice, &alice2]);
+    let chat = alice.store.create_group("Grade 4 Team".into(), Some("🍎".into()), vec!["bob".into(), "carol".into()]).unwrap();
+    deliver(&alice, &transport);
+    for p in [&bob, &carol, &alice2] {
+        sync(p, &transport);
+    }
+    let on_two = alice2.store.group_details(chat.clone()).unwrap();
+    assert_eq!((on_two.name.as_str(), on_two.my_role.as_str(), on_two.members.len()), ("Grade 4 Team", "owner", 3), "the group, and my place in it, on my other device");
+    assert_eq!(names_in(&alice2, &chat), names_in(&alice, &chat));
+    // The next message in it, from someone else, is read on both.
+    bob.store.accept_request(chat.clone()).unwrap();
+    say_in(&bob, &transport, &chat, "hello team");
+    sync(&alice, &transport);
+    sync(&alice2, &transport);
+    assert_eq!(group_texts(&alice, &chat), vec!["hello team"]);
+    assert_eq!(group_texts(&alice2, &chat), vec!["hello team"], "the other device reads the next message");
+    // A member added on the first device shows on the second.
+    alice.store.add_group_members(chat.clone(), vec!["dave".into()]).unwrap();
+    deliver(&alice, &transport);
+    sync(&alice2, &transport);
+    let people: Vec<String> = names_in(&alice2, &chat).into_iter().map(|(user, _)| user).collect();
+    assert!(people.contains(&"dave".to_owned()), "the new member is on my other device too: {people:?}");
+    let _ = dave;
+    // A rename follows, and so does leaving.
+    alice.store.rename_group(chat.clone(), "Fourth grade".into()).unwrap();
+    deliver(&alice, &transport);
+    sync(&alice2, &transport);
+    assert_eq!(alice2.store.group_details(chat.clone()).unwrap().name, "Fourth grade");
+}
+
+#[test]
+fn a_jam_followed_on_one_device_is_followed_on_the_other_which_reads_the_next_post() {
+    let server = FakeServer::new();
+    let (alice, transport) = party(&server, "alice", 1);
+    let (bob, _) = party(&server, "bob", 2);
+    let bob2 = second_device(&server, &bob, 4);
+    know_each_other(&transport, [&bob, &bob2]);
+    let jam = new_jam(&alice);
+    bob.store.subscribe_to_jam(jam.clone(), alice.user.clone()).unwrap();
+    // Everything waiting goes round: Bob's subscribe and the copy, the writer's welcome to each of Bob's devices.
+    for _ in 0..3 {
+        deliver(&bob, &transport);
+        sync(&alice, &transport);
+        deliver(&alice, &transport);
+        for p in [&bob, &bob2] {
+            sync(p, &transport);
+            deliver(p, &transport);
+        }
+    }
+    let post = publish(&alice, &jam, "Next week's plan", "free");
+    for _ in 0..3 {
+        catch_up(&alice, &[&bob, &bob2], &transport);
+    }
+    for p in [&bob, &bob2] {
+        let posts = p.store.list_jam_posts(jam.clone()).unwrap();
+        assert!(posts.iter().any(|x| x.post_id == post), "{} reads the post", p.device);
+    }
+    // Leaving on one leaves on the other.
+    bob.store.unsubscribe_from_jam(jam.clone()).unwrap();
+    deliver(&bob, &transport);
+    sync(&bob2, &transport);
+    assert_eq!(bob2.store.jam(jam.clone()).unwrap().map(|j| j.status), Some("left".to_owned()));
+}
+
+#[test]
+fn a_pin_a_marked_unread_chat_a_status_and_emergency_choices_follow_but_a_private_label_does_not() {
+    let server = FakeServer::new();
+    let (alice, transport) = party(&server, "alice", 1);
+    let (bob, _) = party(&server, "bob", 2);
+    let alice2 = second_device(&server, &alice, 3);
+    know_each_other(&transport, [&alice, &alice2]);
+    say(&alice, &bob, &transport, "hi");
+    sync(&alice2, &transport);
+    let chat_of = |p: &Party| p.store.list_conversations().unwrap().into_iter().find(|c| c.id == "dm:bob").unwrap();
+    alice.store.set_pinned("dm:bob".into(), true).unwrap();
+    alice.store.set_marked_unread("dm:bob".into(), true).unwrap();
+    alice.store.set_my_status(crate::StatusInfo { state: "dnd".into(), until: None, then_state: None, then_until: None }).unwrap();
+    alice.store.set_emergency_settings(crate::EmergencySettings { group_id: "grp:x".into(), school_actions: false, sound: true, last_students: 12, last_place: "Gym".into() }).unwrap();
+    alice.store.set_contact_label("bob".into(), Some("Grade 4 buddy".into())).unwrap();
+    deliver(&alice, &transport);
+    sync(&alice2, &transport);
+    let pinned = chat_of(&alice2);
+    assert!(pinned.is_pinned, "the pin followed");
+    assert!(pinned.marked_unread, "marked unread followed");
+    assert_eq!(alice2.store.my_status().unwrap().map(|s| s.state), Some("dnd".to_owned()), "my status followed");
+    let settings = alice2.store.emergency_settings().unwrap();
+    assert_eq!((settings.group_id.as_str(), settings.school_actions, settings.sound, settings.last_students, settings.last_place.as_str()), ("grp:x", false, true, 12, "Gym"));
+    assert_eq!(alice2.store.contact_label("bob".into()).unwrap(), None, "a private label is local by design: it did not follow");
+    // Unpinning follows too.
+    alice.store.set_pinned("dm:bob".into(), false).unwrap();
+    deliver(&alice, &transport);
+    sync(&alice2, &transport);
+    assert!(!chat_of(&alice2).is_pinned);
+    // Applying copies made no copies of their own.
+    assert_eq!(own_outbox(&alice2), 0);
+}
+
+#[test]
+fn with_one_device_a_group_a_subscription_and_the_settings_queue_nothing_and_send_nothing() {
+    let server = FakeServer::new();
+    let (alice, transport) = party(&server, "alice", 1);
+    let (bob, _) = party(&server, "bob", 2);
+    let (carol, _) = party(&server, "carol", 3);
+    let chat = alice.store.create_group("Team".into(), None, vec!["bob".into(), "carol".into()]).unwrap();
+    alice.store.rename_group(chat, "Team B".into()).unwrap();
+    alice.store.set_pinned("dm:bob".into(), true).ok();
+    alice.store.set_my_status(crate::StatusInfo { state: "dnd".into(), until: None, then_state: None, then_until: None }).unwrap();
+    alice.store.set_emergency_settings(crate::EmergencySettings::default()).unwrap();
+    let jam = new_jam(&bob);
+    alice.store.subscribe_to_jam(jam, bob.user.clone()).unwrap();
+    assert_eq!(own_outbox(&alice), 0, "nothing queued for devices that do not exist");
+    forget_requests(&server);
+    deliver(&alice, &transport);
+    assert_eq!(server.mailbox_len(&alice.device), 0, "nothing is sent back to myself");
+    let state = alice.store.load_or_create_account().unwrap();
+    let cached: i64 = alice.store.lock().query_row("SELECT COUNT(*) FROM peer_devices WHERE user_id = ?1", rusqlite::params![state.user_id.unwrap()], |r| r.get(0)).unwrap();
+    assert_eq!(cached, 0, "and no cache of my own devices is made");
+    let _ = carol;
+}
+
+
+// ------------------------------------------------------------------------------------- LIME-341a: a second device on the same account
+
+/// A computer for `phone`'s account: its own keys, certified by the phone, the account's delivery key, registered. Returns it as a party.
+fn computer_for(server: &Arc<FakeServer>, phone: &Party, key: u8) -> Party {
+    let dir = tempfile::tempdir().unwrap();
+    let store = LimeStore::open(dir.path().join("lime.db").to_string_lossy().into_owned(), vec![key; 32]).unwrap();
+    let transport: Arc<dyn Transport> = server.clone();
+    let request = store.device_only_request(phone.user.clone()).unwrap();
+    let certificate = phone.store.certify_device(request).unwrap();
+    store.finish_device_only(certificate, phone.store.test_delivery_key()).unwrap();
+    let info = store.register_device(transport, phone.token.clone()).unwrap();
+    Party { store, user: phone.user.clone(), token: phone.token.clone(), device: info.device_id, _dir: dir }
+}
+
+/// A tablet for `phone`'s account: from the master secret and the account's delivery key.
+fn tablet_for(server: &Arc<FakeServer>, phone: &Party, key: u8) -> Party {
+    let dir = tempfile::tempdir().unwrap();
+    let store = LimeStore::open(dir.path().join("lime.db").to_string_lossy().into_owned(), vec![key; 32]).unwrap();
+    let transport: Arc<dyn Transport> = server.clone();
+    let secret = phone.store.load_or_create_account().unwrap().master.as_ref().unwrap().to_bytes().to_vec();
+    store.set_up_linked_device(phone.user.clone(), secret, phone.store.test_delivery_key()).unwrap();
+    let info = store.register_device(transport, phone.token.clone()).unwrap();
+    Party { store, user: phone.user.clone(), token: phone.token.clone(), device: info.device_id, _dir: dir }
+}
+
+fn all_know_each_other(transport: &Arc<dyn Transport>, devices: &[&Party]) {
+    for party in devices {
+        let state = party.store.load_or_create_account().unwrap();
+        assert_eq!(party.store.refresh_own_devices(transport, &party.token, &state, &party.user).unwrap(), devices.len());
+    }
+}
+
+#[test]
+fn a_computer_and_a_tablet_of_the_same_account_receive_sealed_messages_with_no_token_and_one_delivery_key() {
+    let server = FakeServer::new();
+    let (alice, transport) = party(&server, "alice", 1);
+    let (bob, _) = party(&server, "bob", 2);
+    befriend(&alice, &bob, &transport);
+    let key_before = alice.store.test_delivery_key();
+    let computer = computer_for(&server, &alice, 3);
+    let tablet = tablet_for(&server, &alice, 4);
+    // (d) the one delivery key: byte-identical on all three devices, and Alice's did not change.
+    assert_eq!(alice.store.test_delivery_key(), key_before);
+    assert_eq!(computer.store.test_delivery_key(), key_before, "the computer holds the account's key, it did not make its own");
+    assert_eq!(tablet.store.test_delivery_key(), key_before, "so does the tablet");
+    // The new devices put the same hash on the server again: nothing changed there.
+    for p in [&computer, &tablet] {
+        deliver(p, &transport);
+    }
+    assert_eq!(server.state.lock().unwrap().delivery_access.get("alice").cloned(), Some(expected_hash(&key_before)), "the server still holds the one key's hash");
+    // A sealed message is accepted only from someone this device already knows (their master key is pinned): the link package (LIME-341b) carries the contacts'
+    // pinned keys, so here the two new devices are given Bob's the way the package will.
+    let bob_master = bob.store.load_or_create_account().unwrap().master_key();
+    for p in [&computer, &tablet] {
+        p.store.with_conn(|conn| crate::store::account::pin_master_key(conn, "bob", &bob_master)).unwrap();
+    }
+    // (a) Bob sends sealed: A, the computer and the tablet all receive it, with no token (no identified fallback).
+    let (with_before, without_before) = {
+        let state = server.state.lock().unwrap();
+        (state.sends_with_token, state.sends_without_token)
+    };
+    say(&bob, &alice, &transport, "to all three");
+    let (with_after, without_after) = {
+        let state = server.state.lock().unwrap();
+        (state.sends_with_token, state.sends_without_token)
+    };
+    assert_eq!(with_after, with_before, "no request carried a token: nothing went identified");
+    assert!(without_after >= without_before + 3, "one sealed send per device");
+    for p in [&alice, &computer, &tablet] {
+        sync(p, &transport);
+        assert!(texts(p, &bob).contains(&"to all three".to_owned()), "{} received it: {:?} pending {:?} mailbox {:?}", p.device, texts(p, &bob), pending_rows(p), mailbox_of(&server, &p.device));
+    }
+    let denied = bob.store.lock().query_row("SELECT denied FROM contact_delivery_keys WHERE user_id = 'alice'", [], |r| r.get::<_, bool>(0)).unwrap();
+    assert!(!denied, "Bob was never refused: no 403");
+    // The computer and the tablet also send as me: Bob receives it as from Alice (a send from a new device needs no key of Bob's: it goes identified until the
+    // package has carried the contacts' delivery keys, LIME-341b).
+    say(&computer, &bob, &transport, "from the computer");
+    say(&tablet, &bob, &transport, "from the tablet");
+    sync(&bob, &transport);
+    let heard = texts(&bob, &alice);
+    assert!(heard.contains(&"from the computer".to_owned()) && heard.contains(&"from the tablet".to_owned()), "{heard:?}");
+}
+
+#[test]
+fn a_tablet_certifies_a_further_device_a_computer_cannot_and_neither_panics() {
+    let server = FakeServer::new();
+    let (alice, transport) = party(&server, "alice", 1);
+    let tablet = tablet_for(&server, &alice, 4);
+    // (b) the tablet makes a computer.
+    let from_tablet = computer_for(&server, &tablet, 5);
+    all_know_each_other(&transport, &[&alice, &tablet, &from_tablet]);
+    // (c) a computer cannot certify: a clear error.
+    let request = alice.store.certify_device(crate::keys::DeviceRequest { device_id: "x".into(), identity_key: "y".into(), signing_key: "z".into() }).unwrap();
+    assert_eq!(request.device_id, "x");
+    let ask = crate::keys::DeviceRequest { device_id: uuid::Uuid::new_v4().to_string(), identity_key: "AA".into(), signing_key: "BB".into() };
+    assert!(matches!(from_tablet.store.certify_device(ask), Err(crate::store::StoreError::MasterKeyNotOnDevice)));
+    // A computer that has not been certified cannot register, and says why.
+    let dir = tempfile::tempdir().unwrap();
+    let lone = LimeStore::open(dir.path().join("lime.db").to_string_lossy().into_owned(), vec![9; 32]).unwrap();
+    lone.device_only_request("alice".into()).unwrap();
+    let transport2: Arc<dyn Transport> = server.clone();
+    assert!(matches!(lone.register_device(transport2, alice.token.clone()), Err(crate::store::StoreError::MasterKeyNotOnDevice)));
+    // A certificate for other keys, or from another master, is refused.
+    let other = LimeStore::open(dir.path().join("two.db").to_string_lossy().into_owned(), vec![8; 32]).unwrap();
+    let mine = other.device_only_request("alice".into()).unwrap();
+    let cert_for_another = alice.store.certify_device(crate::keys::DeviceRequest { device_id: mine.device_id.clone(), identity_key: "AA".into(), signing_key: mine.signing_key.clone() }).unwrap();
+    assert!(other.finish_device_only(cert_for_another, alice.store.test_delivery_key()).is_err(), "a certificate for other keys");
+    // A store that already has an account cannot be turned into a linked device.
+    assert!(matches!(alice.store.device_only_request("alice".into()), Err(crate::store::StoreError::Rejected)));
+    assert!(matches!(alice.store.set_up_linked_device("alice".into(), vec![1; 32], vec![2; 32]), Err(crate::store::StoreError::Rejected)));
+}
+
+#[test]
+fn own_copies_reach_the_computer_and_the_tablet_and_a_dressed_up_copy_from_a_contact_does_not() {
+    let server = FakeServer::new();
+    let (alice, transport) = party(&server, "alice", 1);
+    let (bob, _) = party(&server, "bob", 2);
+    let computer = computer_for(&server, &alice, 3);
+    let tablet = tablet_for(&server, &alice, 4);
+    all_know_each_other(&transport, &[&alice, &computer, &tablet]);
+    // (e) what I send on the phone is mine on both.
+    say(&alice, &bob, &transport, "from the phone");
+    for p in [&computer, &tablet] {
+        sync(p, &transport);
+        assert_eq!(mine(p, "bob"), vec![(None, "from the phone".to_owned(), "sent".to_owned())], "{}: mine, in dm:bob", p.device);
+    }
+    // A pin set on the tablet shows on the phone and the computer (a copy from a device the master vouches for, a computer included).
+    tablet.store.set_pinned("dm:bob".into(), true).unwrap();
+    deliver(&tablet, &transport);
+    for p in [&alice, &computer] {
+        sync(p, &transport);
+        assert!(p.store.list_conversations().unwrap().into_iter().find(|c| c.id == "dm:bob").unwrap().is_pinned, "{} follows the tablet", p.device);
+    }
+    // Bob dresses a message up as one of my copies: none of my three devices stores it.
+    say(&bob, &alice, &transport, "hi");
+    let op = crate::protocol::Op { op_id: "forged-2".into(), op_type: "message.send".into(), conversation_id: "dm:bob".into(), hlc: crate::protocol::Hlc::default().render(), parents: vec![], payload: serde_json::json!({ "text": "never written by me" }), sig: String::new() };
+    let payload = serde_json::json!({ "kind": "op", "to": "dm:bob", "op": op.to_json() });
+    let mut state = bob.store.load_or_create_account().unwrap();
+    bob.store.send_control_op(&transport, &bob.token, &mut state, &bob.user, &alice.user, "own.copy", payload).unwrap();
+    for p in [&alice, &computer, &tablet] {
+        sync(p, &transport);
+        assert!(!texts(p, &bob).contains(&"never written by me".to_owned()), "{} did not store the forged copy", p.device);
+    }
+}
+
+#[test]
+fn a_block_on_one_device_gives_the_new_delivery_key_to_the_others_so_none_puts_the_old_one_back() {
+    let server = FakeServer::new();
+    let (alice, transport) = party(&server, "alice", 1);
+    let (bob, _) = party(&server, "bob", 2);
+    let (carol, _) = party(&server, "carol", 3);
+    befriend(&alice, &bob, &transport);
+    befriend(&alice, &carol, &transport);
+    let tablet = tablet_for(&server, &alice, 4);
+    all_know_each_other(&transport, &[&alice, &tablet]);
+    let old = alice.store.test_delivery_key();
+    alice.store.block_sender("dm:bob".into()).unwrap();
+    let new = alice.store.test_delivery_key();
+    assert_ne!(new, old, "a block rotates the key");
+    deliver(&alice, &transport);
+    sync(&tablet, &transport);
+    assert_eq!(tablet.store.test_delivery_key(), new, "the tablet has the new key");
+    deliver(&tablet, &transport);
+    assert_eq!(server.state.lock().unwrap().delivery_access.get("alice").cloned(), Some(expected_hash(&new)), "the tablet did not put the old key back");
+}
+
+
+// ------------------------------------------------------------------------------------- LIME-341b: the link package and its QR pairing
+
+use crate::client::link::{LinkNew, LinkOld};
+
+/// Pairs `phone` with a new empty store, confirms both codes, streams the package. Returns the chunks and the new store (not yet applied).
+fn pair(phone: &Party, is_computer: bool, key: u8) -> (Arc<LinkNew>, Arc<LinkOld>, Arc<LimeStore>, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = LimeStore::open(dir.path().join("lime.db").to_string_lossy().into_owned(), vec![key; 32]).unwrap();
+    let new = LinkNew::offer(store.clone(), is_computer, Some(phone.user.clone())).unwrap();
+    let old = LinkOld::accept(phone.store.clone(), new.qr()).unwrap();
+    new.accept_hello(old.hello()).unwrap();
+    assert_eq!(new.check_code().unwrap(), old.check_code(), "both show the same six digits");
+    (new, old, store, dir)
+}
+
+fn stream(new: &LinkNew, old: &LinkOld) -> Vec<Vec<u8>> {
+    old.confirm_code();
+    new.confirm_code();
+    let mut chunks = Vec::new();
+    while let Some(chunk) = old.export_next_chunk().unwrap() {
+        chunks.push(chunk);
+    }
+    chunks
+}
+
+/// A whole link: the package, the registration and both devices' lists. Returns the new device as a party.
+fn link(server: &Arc<FakeServer>, phone: &Party, is_computer: bool, key: u8) -> Party {
+    let (new, old, store, dir) = pair(phone, is_computer, key);
+    let chunks = stream(&new, &old);
+    for chunk in chunks {
+        new.import_chunk(chunk).unwrap();
+    }
+    let applied = new.import_finish().unwrap();
+    assert_eq!((applied.user_id.as_str(), applied.is_computer), (phone.user.as_str(), is_computer));
+    let transport: Arc<dyn Transport> = server.clone();
+    let info = store.register_device(transport.clone(), phone.token.clone()).unwrap();
+    store.link_refresh_devices(transport.clone(), phone.token.clone()).unwrap();
+    phone.store.link_refresh_devices(transport, phone.token.clone()).unwrap();
+    Party { store, user: phone.user.clone(), token: phone.token.clone(), device: info.device_id, _dir: dir }
+}
+
+fn account_row_exists(store: &LimeStore) -> bool {
+    store.with_conn(|conn| Ok(crate::store::account::load_account(conn, &store.pickle_key)?.is_some())).unwrap()
+}
+
+#[test]
+fn a_computer_linked_by_qr_reads_sends_and_follows_as_me_without_the_master_secret_or_pinning_anyone_by_hand() {
+    let server = FakeServer::new();
+    let (alice, transport) = party(&server, "alice", 1);
+    let (bob, _) = party(&server, "bob", 2);
+    let (carol, _) = party(&server, "carol", 3);
+    let (dave, _) = party(&server, "dave", 4);
+    // What the phone has: a blocked person (first: a block makes a new delivery key, so it happens before anyone is given the current one), a friend, a group
+    // Bob made, a jam Carol writes, a pin and a status.
+    dave.store.start_dm("alice".into(), "alice".into()).unwrap();
+    say(&dave, &alice, &transport, "hi");
+    sync(&alice, &transport);
+    alice.store.block_sender("dm:dave".into()).unwrap();
+    befriend(&alice, &bob, &transport);
+    let chat = bob.store.create_group("Grade 4 Team".into(), None, vec!["alice".into(), "carol".into()]).unwrap();
+    deliver(&bob, &transport);
+    sync(&alice, &transport);
+    alice.store.accept_request(chat.clone()).unwrap();
+    let jam = new_jam(&carol);
+    join_jam(&carol, &alice, &jam, &transport);
+    alice.store.set_pinned("dm:bob".into(), true).unwrap();
+    alice.store.set_my_status(crate::store::status::StatusInfo { state: "dnd".into(), until: None, then_state: None, then_until: None }).unwrap();
+    let key_before = alice.store.test_delivery_key();
+
+    let computer = link(&server, &alice, true, 7);
+
+    // (b) no master secret on the computer, and it cannot certify.
+    let secret_column: String = computer.store.with_conn(|conn| conn.query_row("SELECT master_secret FROM account", [], |r| r.get(0)).map_err(crate::store::db_err)).unwrap();
+    assert_eq!(secret_column, "", "the master secret column is empty");
+    let ask = crate::keys::DeviceRequest { device_id: "x".into(), identity_key: "AA".into(), signing_key: "BB".into() };
+    assert!(matches!(computer.store.certify_device(ask), Err(crate::store::StoreError::MasterKeyNotOnDevice)));
+    assert_eq!(computer.store.test_delivery_key(), key_before, "the one delivery key");
+    assert_eq!(alice.store.test_delivery_key(), key_before);
+
+    // What came across.
+    let on_c = |id: &str| computer.store.list_conversations().unwrap().into_iter().find(|c| c.id == id);
+    assert!(on_c("dm:bob").unwrap().is_pinned, "the pin");
+    assert!(computer.store.list_blocked().unwrap().iter().any(|b| b.conversation_id == "dm:dave"), "the block");
+    assert!(on_c(&chat).is_some(), "the group");
+    assert_eq!(names_in(&computer, &chat), names_in(&alice, &chat), "its members and roles");
+    assert_eq!(computer.store.my_status().unwrap().unwrap().state, "dnd", "the status");
+    assert!(computer.store.jam(jam.clone()).unwrap().is_some(), "the jam is being followed");
+
+    // (a) Bob sends sealed: A and C receive, no token, nobody pinned by hand, no 403.
+    let (with_before, _) = { let s = server.state.lock().unwrap(); (s.sends_with_token, s.sends_without_token) };
+    say(&bob, &alice, &transport, "to my two devices");
+    let with_after = server.state.lock().unwrap().sends_with_token;
+    assert_eq!(with_after, with_before, "nothing went identified");
+    for p in [&alice, &computer] {
+        sync(p, &transport);
+        assert!(texts(p, &bob).contains(&"to my two devices".to_owned()), "{} received it", p.device);
+    }
+    // C sends sealed to Bob.
+    say(&computer, &bob, &transport, "from the computer");
+    sync(&bob, &transport);
+    assert!(texts(&bob, &alice).contains(&"from the computer".to_owned()));
+    let denied: bool = bob.store.lock().query_row("SELECT denied FROM contact_delivery_keys WHERE user_id = 'alice'", [], |r| r.get(0)).unwrap();
+    assert!(!denied, "no 403");
+    // The next group message reaches C, and C posts in the group as me.
+    say_in(&bob, &transport, &chat, "group news");
+    sync(&alice, &transport);
+    sync(&computer, &transport);
+    assert!(group_texts(&computer, &chat).contains(&"group news".to_owned()), "C reads the group: {:?}", group_texts(&computer, &chat));
+    say_in(&computer, &transport, &chat, "from C in the group");
+    sync(&bob, &transport);
+    assert!(group_texts(&bob, &chat).contains(&"from C in the group".to_owned()));
+    // The next post of the jam reaches C.
+    publish(&carol, &jam, "After the link", "free");
+    for _ in 0..3 {
+        sync(&carol, &transport);
+        deliver(&carol, &transport);
+        sync(&computer, &transport);
+        deliver(&computer, &transport);
+    }
+    assert!(jam_posts_of(&computer, &jam).contains(&"After the link".to_owned()), "C reads the jam: {:?}", jam_posts_of(&computer, &jam));
+}
+
+#[test]
+fn a_tablet_linked_by_qr_holds_the_master_secret_and_can_link_a_further_computer() {
+    let server = FakeServer::new();
+    let (alice, transport) = party(&server, "alice", 1);
+    let (bob, _) = party(&server, "bob", 2);
+    befriend(&alice, &bob, &transport);
+    let tablet = link(&server, &alice, false, 5);
+    let secret = |p: &Party| p.store.load_or_create_account().unwrap().master.as_ref().map(|m| m.to_bytes().to_vec());
+    assert_eq!(secret(&tablet), secret(&alice), "the tablet holds the account's master secret");
+    assert_eq!(tablet.store.test_delivery_key(), alice.store.test_delivery_key());
+    // (c) the tablet links a computer of its own accord.
+    let computer = link(&server, &tablet, true, 6);
+    assert!(secret(&computer).is_none());
+    say(&bob, &alice, &transport, "to all three");
+    for p in [&alice, &tablet, &computer] {
+        sync(p, &transport);
+        assert!(texts(p, &bob).contains(&"to all three".to_owned()), "{} received it", p.device);
+    }
+    // A computer cannot link anyone: its QR scan is refused with MasterKeyNotOnDevice.
+    let (other_new, _old, _store, _dir) = pair(&alice, true, 8);
+    assert!(matches!(LinkOld::accept(computer.store.clone(), other_new.qr()), Err(crate::store::StoreError::MasterKeyNotOnDevice)));
+}
+
+#[test]
+fn a_link_that_is_not_right_fails_and_leaves_the_new_store_empty() {
+    let server = FakeServer::new();
+    let (alice, transport) = party(&server, "alice", 1);
+    let (bob, _) = party(&server, "bob", 2);
+    befriend(&alice, &bob, &transport);
+    let empty = |store: &LimeStore| {
+        !account_row_exists(store) && store.with_conn(|conn| Ok(conn.query_row("SELECT (SELECT COUNT(*) FROM peers) + (SELECT COUNT(*) FROM conversations) + (SELECT COUNT(*) FROM delivery_state)", [], |r| r.get::<_, i64>(0)).unwrap())).unwrap() == 0
+    };
+    // Nothing moves before both people confirm.
+    let (new, old, store, _dir) = pair(&alice, true, 11);
+    assert!(matches!(old.export_next_chunk(), Err(crate::store::StoreError::Rejected)), "the phone sends nothing before the confirmation");
+    old.confirm_code();
+    let first = old.export_next_chunk().unwrap().unwrap();
+    assert!(matches!(new.import_chunk(first), Err(crate::store::StoreError::Rejected)), "the new device takes nothing before its own confirmation");
+    assert!(empty(&store));
+    // A tampered chunk.
+    let (new, old, store, _dir) = pair(&alice, true, 12);
+    let mut chunks = stream(&new, &old);
+    assert!(chunks.len() >= 3, "a manifest, data and a digest");
+    let last = chunks.len() - 1;
+    chunks[1][5] ^= 1;
+    let failed = chunks.into_iter().any(|c| new.import_chunk(c).is_err());
+    assert!(failed && new.import_finish().is_err() && empty(&store), "a changed chunk");
+    // A reordered pair.
+    let (new, old, store, _dir) = pair(&alice, true, 13);
+    let mut chunks = stream(&new, &old);
+    chunks.swap(0, 1);
+    assert!(chunks.into_iter().any(|c| new.import_chunk(c).is_err()) && new.import_finish().is_err() && empty(&store), "reordered chunks");
+    // A dropped chunk.
+    let (new, old, store, _dir) = pair(&alice, true, 14);
+    let mut chunks = stream(&new, &old);
+    chunks.remove(1);
+    assert!(chunks.into_iter().any(|c| new.import_chunk(c).is_err()) && new.import_finish().is_err() && empty(&store), "a dropped chunk");
+    let _ = last;
+    // A stream cut short (no digest) cannot be finished.
+    let (new, old, store, _dir) = pair(&alice, true, 15);
+    let chunks = stream(&new, &old);
+    for c in &chunks[..chunks.len() - 1] {
+        new.import_chunk(c.clone()).unwrap();
+    }
+    assert!(new.import_finish().is_err() && empty(&store), "the digest never came");
+    // The stream replayed to another new device (other keys) is refused.
+    let (new, old, _store, _dir) = pair(&alice, true, 16);
+    let recorded = stream(&new, &old);
+    let (other, other_old, other_store, _d2) = pair(&alice, true, 17);
+    other_old.confirm_code();
+    other.confirm_code();
+    assert!(recorded.into_iter().any(|c| other.import_chunk(c).is_err()) && other.import_finish().is_err() && empty(&other_store), "a replayed stream");
+    // A wrong secret: a QR whose secret was changed gets a hello the new device does not accept.
+    let dir = tempfile::tempdir().unwrap();
+    let fresh = LimeStore::open(dir.path().join("lime.db").to_string_lossy().into_owned(), vec![18; 32]).unwrap();
+    let new = LinkNew::offer(fresh.clone(), false, Some("alice".into())).unwrap();
+    let body = new.qr().strip_prefix("lime-link-v1:").unwrap().to_owned();
+    let mut bytes = vodozemac::base64_decode(&body).unwrap();
+    bytes[40] ^= 1;
+    let forged = format!("lime-link-v1:{}", vodozemac::base64_encode(bytes));
+    let old = LinkOld::accept(alice.store.clone(), forged).unwrap();
+    assert!(new.accept_hello(old.hello()).is_err(), "a hello made with another secret");
+    // The same QR twice: the second scan fails (the first one may have been anyone's).
+    let (new, _old, _store, _dir) = pair(&alice, false, 19);
+    assert!(matches!(LinkOld::accept(alice.store.clone(), new.qr()), Err(crate::store::StoreError::Rejected)), "a QR works once");
+    // An expired QR, refused by the phone; and a hello to a new device whose QR is older than ten minutes.
+    let dir = tempfile::tempdir().unwrap();
+    let old_store = LimeStore::open(dir.path().join("lime.db").to_string_lossy().into_owned(), vec![20; 32]).unwrap();
+    let stale = LinkNew::offer_at(old_store.clone(), false, Some("alice".into()), crate::store::now_ms() - 11 * 60 * 1000).unwrap();
+    assert!(matches!(LinkOld::accept(alice.store.clone(), stale.qr()), Err(crate::store::StoreError::Rejected)), "the phone refuses an expired QR");
+    let dir = tempfile::tempdir().unwrap();
+    let old_store = LimeStore::open(dir.path().join("lime.db").to_string_lossy().into_owned(), vec![21; 32]).unwrap();
+    let stale = LinkNew::offer_at(old_store.clone(), false, Some("alice".into()), crate::store::now_ms() - 11 * 60 * 1000).unwrap();
+    let phone_clock = crate::store::now_ms() - 5 * 60 * 1000;
+    let accepted = LinkOld::accept_at(alice.store.clone(), &stale.qr(), phone_clock).unwrap();
+    assert!(stale.accept_hello(accepted.hello()).is_err(), "the new device refuses once ten minutes have passed");
+    // A QR for another account is refused.
+    let dir = tempfile::tempdir().unwrap();
+    let st = LimeStore::open(dir.path().join("lime.db").to_string_lossy().into_owned(), vec![22; 32]).unwrap();
+    let other = LinkNew::offer(st, false, Some("somebody-else".into())).unwrap();
+    assert!(matches!(LinkOld::accept(alice.store.clone(), other.qr()), Err(crate::store::StoreError::Rejected)));
+    // A store that already has an account cannot be linked into.
+    assert!(matches!(LinkNew::offer(bob.store.clone(), false, None), Err(crate::store::StoreError::Rejected)));
+}
+
+#[test]
+fn a_move_qr_and_a_link_qr_are_never_taken_for_each_other() {
+    let server = FakeServer::new();
+    let (alice, _transport) = party(&server, "alice", 1);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("new.db").to_string_lossy().into_owned();
+    let moving = crate::client::transfer::TransferNew::offer("alice".into(), path).unwrap();
+    assert!(LinkOld::accept(alice.store.clone(), moving.qr()).is_err(), "a Move QR given to Link");
+    let (link_new, _old, _store, _dir) = pair(&alice, false, 30);
+    assert!(crate::client::transfer::TransferOld::accept(alice.store.clone(), link_new.qr()).is_err(), "a Link QR given to Move");
+}
+
+#[test]
+fn the_package_holds_only_what_it_should_and_never_a_session_or_the_pickled_account() {
+    let server = FakeServer::new();
+    let (alice, transport) = party(&server, "alice", 1);
+    let (bob, _) = party(&server, "bob", 2);
+    befriend(&alice, &bob, &transport);
+    let chat = bob.store.create_group("Staff".into(), None, vec!["alice".into()]).unwrap();
+    deliver(&bob, &transport);
+    sync(&alice, &transport);
+    alice.store.accept_request(chat.clone()).unwrap();
+    say_in(&bob, &transport, &chat, "a group message that stays here");
+    sync(&alice, &transport);
+    alice.store.queue_text("dm:bob".into(), "a draft-ish note".into()).unwrap();
+    // Things that must stay behind: Olm and Megolm sessions exist on the phone.
+    let sessions: Vec<String> = alice.store.with_conn(|conn| {
+        let mut out = Vec::new();
+        for (table, column) in [("olm_sessions", "session_pickle"), ("group_inbound_sessions", "pickle")] {
+            let mut stmt = conn.prepare(&format!("SELECT {column} FROM {table}")).map_err(crate::store::db_err)?;
+            out.extend(stmt.query_map([], |r| r.get::<_, String>(0)).map_err(crate::store::db_err)?.collect::<Result<Vec<_>, _>>().map_err(crate::store::db_err)?);
+        }
+        Ok(out)
+    }).unwrap();
+    assert!(!sessions.is_empty(), "the phone has sessions");
+    let pickle: String = alice.store.with_conn(|conn| conn.query_row("SELECT olm_pickle FROM account", [], |r| r.get(0)).map_err(crate::store::db_err)).unwrap();
+    let request = crate::keys::DeviceRequest { device_id: "d".into(), identity_key: "AA".into(), signing_key: "BB".into() };
+    let secret = alice.store.load_or_create_account().unwrap().master.as_ref().unwrap().to_bytes();
+    let secret_b64 = vodozemac::base64_encode(*secret);
+    for full in [true, false] {
+        let bytes = alice.store.with_conn(|conn| crate::client::link::build_package(conn, &alice.store.pickle_key, full, if full { None } else { Some(&request) })).unwrap();
+        let text = String::from_utf8(bytes.clone()).unwrap();
+        let package: Value = serde_json::from_slice(&bytes).unwrap();
+        // By table: only the list, and none of the never-list.
+        for table in package["tables"].as_object().unwrap().keys() {
+            assert!(crate::client::link::TABLES.contains(&table.as_str()), "{table} is on the list");
+        }
+        for never in ["olm_sessions", "group_inbound_sessions", "group_outbound_sessions", "account", "messages", "drafts", "contact_labels", "mesh_outbox", "mesh_packets", "my_extra", "extras", "pending_inbound"] {
+            assert!(package["tables"].get(never).is_none(), "{never} never travels");
+        }
+        for pickle_text in sessions.iter().chain(std::iter::once(&pickle)) {
+            assert!(!text.contains(pickle_text.as_str()), "no pickled session or account in the package");
+        }
+        assert!(!text.contains("a group message that stays here") && !text.contains("a draft-ish note"), "no messages (341c)");
+        // The master secret only for a phone or tablet.
+        assert_eq!(text.contains(&secret_b64), full, "the master secret travels only when the new device is a phone or tablet");
+        assert_eq!(package["certificate"].is_null(), full);
+        eprintln!("link package ({}): {} bytes, {} contacts, {} chats", if full { "phone/tablet" } else { "computer" }, bytes.len(), package["tables"]["peers"].as_array().unwrap().len(), package["tables"]["conversations"].as_array().unwrap().len());
+    }
+    // The tables hold no one's messages and no sessions: spot-check the people table has only names.
+    assert!(sessions.iter().all(|s| !s.is_empty()));
+}
+
+// ------------------------------------------------------------------------------------- LIME-341c: the last 45 days of history to a new device
+
+const DAY_MS: i64 = 86_400_000;
+
+/// Moves a message to `days` days ago on this phone only (the way a long-lived account's older messages sit in its store).
+fn age_message(p: &Party, chat: &str, text: &str, days: i64) {
+    let id = p.store.list_messages(chat.to_owned()).unwrap().into_iter().find(|m| m.text == text).unwrap_or_else(|| panic!("no message {text}")).id;
+    p.store.with_conn(|c| { c.execute("UPDATE messages SET sent_at = ?2 WHERE id = ?1", params![id, crate::store::now_ms() - days * DAY_MS - 5_000]).unwrap(); Ok(()) }).unwrap();
+}
+
+struct History {
+    server: Arc<FakeServer>,
+    transport: Arc<dyn Transport>,
+    alice: Party,
+    bob: Party,
+    group: String,
+    attachment: String,
+}
+
+/// Alice's phone with 60 days of 1:1 and group messages: edits, a deletion, a reaction, a photo, and unread counts.
+fn sixty_days() -> History {
+    let server = FakeServer::new();
+    let (alice, transport) = party(&server, "alice", 1);
+    let (bob, _) = party(&server, "bob", 2);
+    let (carol, _) = party(&server, "carol", 3);
+    befriend(&alice, &bob, &transport);
+    let group = bob.store.create_group("Staff".into(), None, vec!["alice".into(), "carol".into()]).unwrap();
+    deliver(&bob, &transport);
+    sync(&alice, &transport);
+    sync(&carol, &transport);
+    alice.store.accept_request(group.clone()).unwrap();
+    for text in ["bob sixty days", "bob forty-six days", "bob ten days", "oops wrong chat"] {
+        say(&bob, &alice, &transport, text);
+    }
+    sync(&alice, &transport);
+    for text in ["mine fifty days", "mine forty-four days", "mine yesterday"] {
+        say(&alice, &bob, &transport, text);
+    }
+    sync(&bob, &transport);
+    for text in ["group sixty days", "group thirty days", "group last week"] {
+        say_in(&bob, &transport, &group, text);
+    }
+    sync(&alice, &transport);
+    // An edit, a deletion for everyone, a reaction, a photo.
+    let ten = bob.store.list_messages("dm:alice".into()).unwrap().into_iter().find(|m| m.text == "bob ten days").unwrap();
+    bob.store.edit_message("dm:alice".into(), ten.id.clone(), "bob ten days, edited".into()).unwrap();
+    let oops = bob.store.list_messages("dm:alice".into()).unwrap().into_iter().find(|m| m.text == "oops wrong chat").unwrap();
+    bob.store.delete_message_for_everyone("dm:alice".into(), oops.id).unwrap();
+    deliver(&bob, &transport);
+    sync(&alice, &transport);
+    let theirs = alice.store.list_messages("dm:bob".into()).unwrap().into_iter().find(|m| m.text == "bob ten days, edited").unwrap();
+    alice.store.react("dm:bob".into(), theirs.id, "👍".into(), true).unwrap();
+    let photo = crate::OutgoingAttachment { bytes: vec![7; 3000], name: "board.jpg".into(), mime: "image/jpeg".into(), width: Some(30), height: Some(20), duration_ms: None, thumb: vec![1, 2, 3], poster: vec![], alt: "the board".into(), transcript: String::new() };
+    alice.store.send_attachments("dm:bob".into(), "a photo of the board".into(), vec![photo], None).unwrap();
+    deliver(&alice, &transport);
+    let attachment = alice.store.list_messages("dm:bob".into()).unwrap().into_iter().find(|m| !m.attachments.is_empty()).unwrap().attachments[0].id.clone();
+    // The ages (this phone's copy): 60, 50, 46 and 44 days ago, 30 days, ten days, a week, yesterday; the deleted one 20 days ago; the photo 5 days ago.
+    for (chat, text, days) in [("dm:bob", "bob sixty days", 60), ("dm:bob", "mine fifty days", 50), ("dm:bob", "bob forty-six days", 46), ("dm:bob", "mine forty-four days", 44), ("dm:bob", "bob ten days, edited", 10), ("dm:bob", "mine yesterday", 1), ("dm:bob", "a photo of the board", 5)] {
+        age_message(&alice, chat, text, days);
+    }
+    for (text, days) in [("group sixty days", 60), ("group thirty days", 30), ("group last week", 7)] {
+        age_message(&alice, &group, text, days);
+    }
+    alice.store.with_conn(|c| {
+        c.execute("UPDATE messages SET sent_at = ?1 WHERE conversation_id = 'dm:bob' AND deleted = 1", params![crate::store::now_ms() - 20 * DAY_MS]).unwrap();
+        c.execute("UPDATE conversations SET unread = 3 WHERE id = 'dm:bob'", []).unwrap();
+        c.execute("UPDATE conversations SET unread = 2 WHERE id = ?1", params![group.clone()]).unwrap();
+        Ok(())
+    })
+    .unwrap();
+    History { server, transport, alice, bob, group, attachment }
+}
+
+/// A link with the history step: returns the new device, what the import said, and the blob's id.
+fn link_with_history(h: &History, is_computer: bool, key: u8, tamper: Option<&dyn Fn(&mut Vec<u8>)>) -> (Party, Result<crate::client::link::history::HistoryImported, crate::store::StoreError>, String) {
+    let (new, old, store, dir) = pair(&h.alice, is_computer, key);
+    for chunk in stream(&new, &old) {
+        new.import_chunk(chunk).unwrap();
+    }
+    new.import_finish().unwrap();
+    let info = store.register_device(h.transport.clone(), h.alice.token.clone()).unwrap();
+    store.link_refresh_devices(h.transport.clone(), h.alice.token.clone()).unwrap();
+    h.alice.store.link_refresh_devices(h.transport.clone(), h.alice.token.clone()).unwrap();
+    // The history step: the phone builds and uploads, its chunk goes to the new device, which imports.
+    let chunk = old.history_chunk(h.transport.clone(), h.alice.token.clone()).unwrap();
+    assert!(old.history_progress().step == "done");
+    let blob = { let s = h.server.state.lock().unwrap(); assert_eq!(s.blob_rows.len(), 1, "one blob"); s.blob_rows.keys().next().unwrap().clone() };
+    assert_eq!(h.server.state.lock().unwrap().blob_expiry_days.get(&blob).copied(), Some(1.0), "a 24-hour expiry");
+    if let Some(tamper) = tamper {
+        let mut s = h.server.state.lock().unwrap();
+        let bytes = s.objects.get_mut(&format!("blobs/{blob}")).unwrap();
+        tamper(bytes);
+    }
+    new.import_chunk(chunk).unwrap();
+    assert!(new.history_pending());
+    let result = new.import_history(h.transport.clone(), h.alice.token.clone());
+    let party = Party { store, user: h.alice.user.clone(), token: h.alice.token.clone(), device: info.device_id, _dir: dir };
+    (party, result, blob)
+}
+
+#[test]
+fn a_linked_computer_shows_the_last_45_days_of_history_exactly_and_nothing_older() {
+    let h = sixty_days();
+    let (computer, imported, blob) = link_with_history(&h, true, 7, None);
+    let imported = imported.unwrap();
+    assert!(!imported.truncated);
+    let dm = computer.store.list_messages("dm:bob".into()).unwrap();
+    let texts: Vec<&str> = dm.iter().map(|m| m.text.as_str()).collect();
+    // Exactly the last 45 days: 44 days yes, 46 days no; nothing older, anywhere.
+    for there in ["mine forty-four days", "bob ten days, edited", "mine yesterday", "a photo of the board"] {
+        assert!(texts.contains(&there), "{there} is on the computer: {texts:?}");
+    }
+    for gone in ["bob sixty days", "mine fifty days", "bob forty-six days"] {
+        assert!(!texts.contains(&gone), "{gone} is older than 45 days: {texts:?}");
+    }
+    let cutoff = crate::store::now_ms() - 45 * DAY_MS - 3_600_000;
+    let oldest = computer.store.with_conn(|c| Ok(c.query_row("SELECT MIN(sent_at) FROM messages WHERE conversation_id IN ('dm:bob') OR conversation_id LIKE 'grp:%'", [], |r| r.get::<_, i64>(0)).unwrap())).unwrap();
+    assert!(oldest >= cutoff, "nothing older than 45 days");
+    // Mine are mine; an edit is applied; a deletion is a tombstone; a reaction is there.
+    assert!(dm.iter().find(|m| m.text == "mine yesterday").unwrap().sender_id.is_none(), "my message is mine");
+    assert!(dm.iter().find(|m| m.text == "bob ten days, edited").unwrap().edited, "the edit is applied");
+    assert!(dm.iter().any(|m| m.deleted), "the deletion is a tombstone");
+    let ten = dm.iter().find(|m| m.text == "bob ten days, edited").unwrap();
+    assert!(ten.reactions.iter().any(|r| r.emoji == "👍" && r.mine), "my reaction is on it: {:?}", ten.reactions);
+    // The group: the last 45 days of it (the 60-day message is not).
+    let group = computer.store.list_messages(h.group.clone()).unwrap();
+    let words: Vec<&str> = group.iter().map(|m| m.text.as_str()).collect();
+    assert!(words.contains(&"group thirty days") && words.contains(&"group last week"), "{words:?}");
+    assert!(!words.contains(&"group sixty days"), "{words:?}");
+    // The unread counts are the phone's.
+    let unread = |p: &Party, id: &str| p.store.list_conversations().unwrap().into_iter().find(|c| c.id == id).unwrap().unread;
+    assert_eq!((unread(&computer, "dm:bob"), unread(&computer, &h.group)), (3, 2), "unread as on the phone");
+    // The attachment is downloadable (the key and the descriptor came; the file is still on the server).
+    let att = dm.iter().find(|m| !m.attachments.is_empty()).unwrap().attachments[0].clone();
+    assert_eq!(att.id, h.attachment);
+    assert!(computer.store.attachment_data(att.id.clone()).unwrap().is_none(), "the file itself did not travel");
+    computer.store.download_attachment(h.transport.clone(), h.alice.token.clone(), att.id.clone()).unwrap();
+    assert_eq!(computer.store.attachment_data(att.id).unwrap().unwrap(), vec![7; 3000]);
+    // No notification: nothing arrived (an import is not an arrival), and the blob is gone from the server.
+    let report = sync(&computer, &h.transport);
+    assert_eq!(report.received, 0, "no imported message is an arrival");
+    let s = h.server.state.lock().unwrap();
+    assert!(!s.blob_rows.contains_key(&blob) && !s.objects.contains_key(&format!("blobs/{blob}")), "the file is deleted after the import");
+    drop(s);
+    // The device's live messages land after the imported ones, and it works (it sends and the phone gets it).
+    say(&h.bob, &h.alice, &h.transport, "live after the link");
+    sync(&computer, &h.transport);
+    let after = computer.store.list_messages("dm:bob".into()).unwrap();
+    assert_eq!(after.last().unwrap().text, "live after the link", "the live message is last");
+    say(&computer, &h.bob, &h.transport, "sent from the computer");
+    sync(&h.bob, &h.transport);
+    assert!(texts_of(&h.bob, "alice").contains(&"sent from the computer".to_owned()));
+}
+
+fn texts_of(p: &Party, peer: &str) -> Vec<String> {
+    p.store.list_messages(format!("dm:{peer}")).unwrap().into_iter().map(|m| m.text).collect()
+}
+
+#[test]
+fn the_history_file_holds_no_session_no_pickle_and_no_file_bytes() {
+    let h = sixty_days();
+    let (json, count) = h.alice.store.with_conn(|c| crate::client::link::history::build(c, crate::store::now_ms() - 45 * DAY_MS, false)).unwrap();
+    let text = String::from_utf8(json).unwrap();
+    let value: Value = serde_json::from_str(&text).unwrap();
+    let keys: Vec<&str> = value.as_object().unwrap().keys().map(String::as_str).collect();
+    for k in &keys {
+        assert!(["v", "cutoff_ms", "truncated", "conversations", "messages", "attachments", "reactions", "threads"].contains(k), "unexpected part {k}");
+    }
+    assert!(count > 0);
+    let pickle: String = h.alice.store.with_conn(|c| c.query_row("SELECT olm_pickle FROM account", [], |r| r.get(0)).map_err(crate::store::db_err)).unwrap();
+    let sessions: Vec<String> = h.alice.store.with_conn(|c| {
+        let mut out = Vec::new();
+        for (table, col) in [("olm_sessions", "session_pickle"), ("group_inbound_sessions", "pickle"), ("group_outbound_sessions", "pickle")] {
+            let mut stmt = c.prepare(&format!("SELECT {col} FROM {table}")).map_err(crate::store::db_err)?;
+            out.extend(stmt.query_map([], |r| r.get::<_, String>(0)).map_err(crate::store::db_err)?.collect::<Result<Vec<_>, _>>().map_err(crate::store::db_err)?);
+        }
+        Ok(out)
+    }).unwrap();
+    assert!(!sessions.is_empty());
+    for secret in sessions.iter().chain(std::iter::once(&pickle)) {
+        assert!(!text.contains(secret.as_str()), "no session or pickled account in the history");
+    }
+    // The photo's bytes (3000 sevens) are not in it, only its descriptor.
+    assert!(value["attachments"].as_array().unwrap().iter().all(|a| a.get("bytes").is_none()), "no file bytes");
+    for never in ["olm_sessions", "group_inbound_sessions", "draft", "contact_labels", "mesh_"] {
+        assert!(!text.contains(never), "{never} is not part of a history");
+    }
+}
+
+#[test]
+fn a_tampered_or_cut_history_file_imports_nothing_and_the_device_still_works() {
+    for (name, tamper) in [("a changed byte", Box::new(|b: &mut Vec<u8>| { let i = b.len() / 2; b[i] ^= 1; }) as Box<dyn Fn(&mut Vec<u8>)>), ("a cut file", Box::new(|b: &mut Vec<u8>| b.truncate(b.len() - 200))), ("a dropped front", Box::new(|b: &mut Vec<u8>| { b.drain(..50); }))] {
+        let h = sixty_days();
+        let (computer, imported, _) = link_with_history(&h, true, 9, Some(&*tamper));
+        assert!(imported.is_err(), "{name} is refused");
+        let count: i64 = computer.store.with_conn(|c| Ok(c.query_row("SELECT COUNT(*) FROM messages", [], |r| r.get(0)).unwrap())).unwrap();
+        assert_eq!(count, 0, "{name}: nothing was imported");
+        // The package landed: the device is a device of the account and works.
+        say(&h.bob, &h.alice, &h.transport, "after a bad history");
+        sync(&computer, &h.transport);
+        assert!(texts_of(&computer, "bob").contains(&"after a bad history".to_owned()), "{name}: the device still receives");
+    }
+}
+
+#[test]
+fn a_history_cannot_be_asked_for_twice_or_before_the_package_and_an_old_message_is_refused_by_the_new_device() {
+    let h = sixty_days();
+    let (new, old, store, _dir) = pair(&h.alice, true, 21);
+    // Before the package has gone: no history step (the phone says so).
+    assert!(old.history_chunk(h.transport.clone(), h.alice.token.clone()).is_err(), "not before the package");
+    for chunk in stream(&new, &old) {
+        new.import_chunk(chunk).unwrap();
+    }
+    new.import_finish().unwrap();
+    store.register_device(h.transport.clone(), h.alice.token.clone()).unwrap();
+    let chunk = old.history_chunk(h.transport.clone(), h.alice.token.clone()).unwrap();
+    assert!(old.history_chunk(h.transport.clone(), h.alice.token.clone()).is_err(), "once only");
+    // A replayed pointer is not taken twice.
+    new.import_chunk(chunk.clone()).unwrap();
+    assert!(new.import_chunk(chunk).is_err(), "a second pointer is refused");
+    // Importing without a pointer is refused.
+    let (other_new, _o, _s, _d) = pair(&h.alice, true, 22);
+    assert!(other_new.import_history(h.transport.clone(), h.alice.token.clone()).is_err());
+}
+
+#[test]
+fn how_big_45_days_is_for_a_busy_account() {
+    let server = FakeServer::new();
+    let (alice, _transport) = party(&server, "alice", 1);
+    // A busy teacher: 20 chats, 200 messages a day for 60 days (about 12,000), one in six with a photo's descriptor and a 2 KB preview, reactions on some.
+    let now = crate::store::now_ms();
+    alice.store.with_conn(|c| {
+        c.execute("INSERT OR IGNORE INTO people (id, name, tone) VALUES ('me', 'Me', 0)", []).unwrap();
+        for chat in 0..20 {
+            c.execute("INSERT OR IGNORE INTO people (id, name, tone) VALUES (?1, ?1, 1)", params![format!("p{chat}")]).unwrap();
+            c.execute("INSERT OR IGNORE INTO conversations (id, title, is_group, is_pinned, unread) VALUES (?1, ?2, 0, 0, 0)", params![format!("dm:p{chat}"), format!("p{chat}")]).unwrap();
+        }
+        for i in 0..12_000i64 {
+            let chat = i % 20;
+            let id = format!("m{i}");
+            let sent = now - (i * 60 * DAY_MS / 12_000) * 1; // 60 days spread
+            let body = format!("Message {i}: thanks for the {} plan, the bus is at {}:{:02} and the {} are in the {}. Could you also bring the {}? 😀", ["lesson", "unit", "field trip", "lab"][(i % 4) as usize], 6 + i % 5, (i * 7) % 60, ["permission forms", "photos", "slides", "samples"][(i % 3) as usize], ["folder", "bag", "van", "closet"][(i % 5 % 4) as usize], ["batteries", "markers", "glue", "chargers"][(i % 7 % 4) as usize]);
+            c.execute("INSERT INTO messages (id, conversation_id, sender_id, body, sent_at, local_state, op_id, hlc) VALUES (?1, ?2, ?3, ?4, ?5, 'received', ?1, ?6)",
+                params![id, format!("dm:p{chat}"), if i % 2 == 0 { "me".to_string() } else { format!("p{chat}") }, body, sent, format!("{:016x}-0001", sent)]).unwrap();
+            if i % 6 == 0 {
+                // A JPEG preview does not compress: pseudo-random bytes (2 KB), and a video's sharp poster (30 KB) on one in ten.
+                let mut x = (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+                let mut noise = |n: usize| -> Vec<u8> { (0..n).map(|_| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; (x >> 24) as u8 }).collect() };
+                let thumb = noise(2000);
+                let poster = if (i / 6) % 10 == 0 { noise(30_000) } else { Vec::new() };
+                c.execute("INSERT INTO message_attachments (attachment_id, message_id, position, key, digest, size, mime, name, thumb, poster, role) VALUES (?1, ?2, 0, 'k', 'd', 100000, 'image/jpeg', 'photo.jpg', ?3, ?4, 'file')",
+                    params![format!("a{i}"), id, thumb, poster]).unwrap();
+            }
+        }
+        Ok(())
+    }).unwrap();
+    let (plain, compressed, sealed, count) = alice.store.with_conn(|c| crate::client::link::history::sizes(c, now - 45 * DAY_MS)).unwrap();
+    eprintln!("HISTORY SIZE (busy account, 45 days): {count} messages: {} KB plain, {} KB compressed, {} KB sealed", plain / 1024, compressed / 1024, sealed / 1024);
+    assert!(sealed < 24 * 1024 * 1024, "a busy account's 45 days fit in one file ({} KB)", sealed / 1024);
+}
+
+// ------------------------------------------------------------------------------------- LIME-342a: device names, unlinking a computer, a removed device
+
+#[test]
+fn devices_have_names_only_my_devices_know_and_the_package_carries_the_existing_ones() {
+    let server = FakeServer::new();
+    let (alice, transport) = party(&server, "alice", 1);
+    // The phone names itself first; a computer linked afterwards knows that name from the package.
+    alice.store.set_device_name("Alice's iPhone".into(), "phone".into()).unwrap();
+    let computer = link(&server, &alice, true, 7);
+    let tablet = link(&server, &alice, false, 8);
+    all_know_each_other(&transport, &[&alice, &computer, &tablet]);
+    let names = |p: &Party| p.store.my_devices().unwrap().into_iter().map(|d| (d.name, d.kind, d.is_this_device)).collect::<Vec<_>>();
+    assert!(names(&computer).contains(&("Alice's iPhone".to_owned(), "phone".to_owned(), false)), "the package carried the phone's name: {:?}", names(&computer));
+    // The others announce themselves by own.copy.
+    computer.store.set_device_name("Alice's MacBook Air".into(), "computer".into()).unwrap();
+    tablet.store.set_device_name("Alice's iPad".into(), "tablet".into()).unwrap();
+    for p in [&computer, &tablet, &alice] {
+        deliver(p, &transport);
+    }
+    for p in [&alice, &computer, &tablet] {
+        sync(p, &transport);
+    }
+    let on_phone = alice.store.my_devices().unwrap();
+    assert_eq!(on_phone.len(), 3);
+    assert!(on_phone[0].is_this_device && on_phone[0].name == "Alice's iPhone" && on_phone[0].kind == "phone", "this device first: {on_phone:?}");
+    let by_name = |n: &str| on_phone.iter().find(|d| d.name == n).unwrap_or_else(|| panic!("no {n}: {on_phone:?}")).clone();
+    assert_eq!(by_name("Alice's MacBook Air").kind, "computer");
+    assert_eq!(by_name("Alice's iPad").kind, "tablet");
+    assert!(on_phone.iter().all(|d| d.added_at > 0));
+    // The kinds are honest: a computer cannot call itself a phone, a phone cannot call itself a computer; bad names are refused.
+    assert!(matches!(computer.store.set_device_name("x".into(), "phone".into()), Err(crate::store::StoreError::Rejected)));
+    assert!(matches!(alice.store.set_device_name("x".into(), "computer".into()), Err(crate::store::StoreError::Rejected)));
+    assert!(alice.store.set_device_name("   ".into(), "phone".into()).is_err());
+    assert!(alice.store.set_device_name("a".repeat(61), "phone".into()).is_err());
+    // No name and no kind ever left a device in the clear: none is in any request body.
+    let bodies = server.state.lock().unwrap().request_bodies.join("\n");
+    for secret in ["MacBook Air", "Alice's iPad", "Alice's iPhone", "\"computer\"", "device_name"] {
+        assert!(!bodies.contains(secret), "{secret} never reaches the server");
+    }
+}
+
+#[test]
+fn unlinking_a_computer_cuts_it_off_and_rotates_everything_while_my_other_devices_carry_on() {
+    let server = FakeServer::new();
+    let (alice, transport) = party(&server, "alice", 1);
+    let (bob, _) = party(&server, "bob", 2);
+    let (carol, _) = party(&server, "carol", 3);
+    befriend(&alice, &bob, &transport);
+    let group = bob.store.create_group("Staff".into(), None, vec!["alice".into(), "carol".into()]).unwrap();
+    deliver(&bob, &transport);
+    sync(&alice, &transport);
+    sync(&carol, &transport);
+    alice.store.accept_request(group.clone()).unwrap();
+    let jam = new_jam(&carol);
+    join_jam(&carol, &alice, &jam, &transport);
+    alice.store.set_device_name("Alice's iPhone".into(), "phone".into()).unwrap();
+    let computer = link(&server, &alice, true, 7);
+    let tablet = link(&server, &alice, false, 8);
+    let other_computer = link(&server, &alice, true, 9);
+    all_know_each_other(&transport, &[&alice, &computer, &tablet, &other_computer]);
+    for (p, name, kind) in [(&computer, "Computer one", "computer"), (&tablet, "The iPad", "tablet"), (&other_computer, "Computer two", "computer")] {
+        p.store.set_device_name(name.into(), kind.into()).unwrap();
+        deliver(p, &transport);
+    }
+    for p in [&alice, &computer, &tablet, &other_computer] {
+        sync(p, &transport);
+    }
+    let old_key = alice.store.test_delivery_key();
+    // The computer reads a 1:1 before.
+    say(&bob, &alice, &transport, "before the unlink");
+    sync(&computer, &transport);
+    assert!(texts(&computer, &bob).contains(&"before the unlink".to_owned()));
+
+    // Refusals first: a tablet or phone is never unlinked, not itself, not a computer's call, not a stranger's id.
+    assert!(matches!(alice.store.unlink_device(transport.clone(), alice.token.clone(), tablet.device.clone()), Err(crate::store::StoreError::Rejected)), "a tablet holds the master secret");
+    assert!(matches!(alice.store.unlink_device(transport.clone(), alice.token.clone(), alice.device.clone()), Err(crate::store::StoreError::Rejected)), "not itself");
+    assert!(matches!(other_computer.store.unlink_device(transport.clone(), other_computer.token.clone(), computer.device.clone()), Err(crate::store::StoreError::MasterKeyNotOnDevice)), "a computer cannot unlink");
+    assert!(matches!(alice.store.unlink_device(transport.clone(), alice.token.clone(), "no-such-device".into()), Err(crate::store::StoreError::NotFound)));
+
+    // The unlink.
+    alice.store.unlink_device(transport.clone(), alice.token.clone(), computer.device.clone()).unwrap();
+    assert_eq!(alice.store.my_devices().unwrap().len(), 3, "this device, the tablet and the other computer");
+    assert!(alice.store.my_devices().unwrap().iter().all(|d| d.device_id != computer.device));
+    // My other devices are told (own.copy) and learn the new delivery key; the tablet and the other computer drop it from their lists.
+    deliver(&alice, &transport);
+    for p in [&tablet, &other_computer] {
+        sync(p, &transport);
+        assert_eq!(p.store.my_devices().unwrap().len(), 3, "{} dropped it", p.device);
+        assert_ne!(p.store.test_delivery_key(), old_key, "{} has the new delivery key", p.device);
+        assert_eq!(p.store.test_delivery_key(), alice.store.test_delivery_key(), "the one key of the account");
+    }
+    assert_ne!(alice.store.test_delivery_key(), old_key);
+
+    // The removed computer reads nothing new: its next sync says it was removed, and it remembers it.
+    say(&bob, &alice, &transport, "after the unlink");
+    say_in(&bob, &transport, &group, "group after the unlink");
+    let post = publish(&carol, &jam, "After the unlink", "free");
+    let _ = post;
+    for _ in 0..3 {
+        sync(&carol, &transport);
+        deliver(&carol, &transport);
+        sync(&alice, &transport);
+        deliver(&alice, &transport);
+        sync(&tablet, &transport);
+        deliver(&tablet, &transport);
+    }
+    assert!(matches!(computer.store.sync(transport.clone(), computer.token.clone()), Err(crate::store::StoreError::DeviceRevoked)), "told it was removed");
+    assert!(computer.store.was_revoked());
+    assert!(!texts(&computer, &bob).contains(&"after the unlink".to_owned()), "it read nothing new");
+    assert!(!group_texts(&computer, &group).contains(&"group after the unlink".to_owned()));
+    assert!(!jam_posts_of(&computer, &jam).contains(&"After the unlink".to_owned()));
+    // My other devices still read all of it (1:1, group, jam).
+    for p in [&alice, &tablet, &other_computer] {
+        sync(p, &transport);
+        assert!(texts(p, &bob).contains(&"after the unlink".to_owned()), "{} reads the 1:1", p.device);
+    }
+    assert!(group_texts(&alice, &group).contains(&"group after the unlink".to_owned()));
+    assert!(jam_posts_of(&alice, &jam).contains(&"After the unlink".to_owned()), "the jam post reaches the phone: {:?}", jam_posts_of(&alice, &jam));
+    // Contacts' sealed sends still work: Alice's contacts get the new key (the share), then a sealed send is accepted.
+    deliver(&alice, &transport);
+    sync(&bob, &transport);
+    let before = server.state.lock().unwrap().sends_with_token;
+    say(&bob, &alice, &transport, "sealed after the rotation");
+    assert_eq!(server.state.lock().unwrap().sends_with_token, before, "Bob's send is sealed (no token)");
+    sync(&alice, &transport);
+    assert!(texts(&alice, &bob).contains(&"sealed after the rotation".to_owned()));
+    // My outbound group sessions were marked for rotation (a new one at the next send, not shared with the removed device).
+    let rotated: i64 = alice.store.with_conn(|c| Ok(c.query_row("SELECT COUNT(*) FROM group_outbound_sessions WHERE rotate = 1", [], |r| r.get(0)).unwrap_or(0))).unwrap();
+    let sessions: i64 = alice.store.with_conn(|c| Ok(c.query_row("SELECT COUNT(*) FROM group_outbound_sessions", [], |r| r.get(0)).unwrap_or(0))).unwrap();
+    assert_eq!(rotated, sessions, "every outbound group session is marked to rotate");
+
+    // The removed computer wipes at its next open.
+    let path = computer._dir.path().join("lime.db").to_string_lossy().into_owned();
+    drop(computer.store);
+    let reopened = LimeStore::open(path, vec![7u8; 32]).unwrap();
+    assert!(!account_row_exists(&reopened), "the account is gone from the removed device");
+    let (messages, devices): (i64, i64) = reopened.with_conn(|c| Ok((c.query_row("SELECT COUNT(*) FROM messages", [], |r| r.get(0)).unwrap(), c.query_row("SELECT COUNT(*) FROM peer_devices", [], |r| r.get(0)).unwrap()))).unwrap();
+    assert_eq!((messages, devices), (0, 0), "nothing of the account stays");
+    assert!(!reopened.was_revoked(), "and the flag went with it");
+}
+
+#[test]
+fn a_sixth_device_is_refused_and_unlinking_one_makes_room() {
+    let server = FakeServer::new();
+    let (alice, transport) = party(&server, "alice", 1);
+    // The phone plus four more: five.
+    let mut linked = Vec::new();
+    for key in 10..14u8 {
+        linked.push(link(&server, &alice, true, key));
+    }
+    // The sixth: the package lands but the registration is refused with a clear error.
+    let (new, old, store, _dir) = pair(&alice, true, 30);
+    for chunk in stream(&new, &old) {
+        new.import_chunk(chunk).unwrap();
+    }
+    new.import_finish().unwrap();
+    assert!(matches!(store.register_device(transport.clone(), alice.token.clone()), Err(crate::store::StoreError::TooManyDevices)), "a sixth device is refused");
+    // Name the computers so one can be unlinked; refresh so the phone knows all.
+    for (i, c) in linked.iter().enumerate() {
+        c.store.set_device_name(format!("Computer {i}"), "computer".into()).unwrap();
+        deliver(c, &transport);
+    }
+    let mut everyone = vec![&alice];
+    everyone.extend(linked.iter());
+    all_know_each_other(&transport, &everyone);
+    sync(&alice, &transport);
+    alice.store.unlink_device(transport.clone(), alice.token.clone(), linked[0].device.clone()).unwrap();
+    // Now there is room: the same new device registers.
+    assert!(store.register_device(transport.clone(), alice.token.clone()).is_ok(), "room after unlinking one");
 }

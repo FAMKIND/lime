@@ -221,6 +221,10 @@ final class ConversationStore {
     /// Demo mode (`-lime-demo-chat`, debug builds only): made-up conversations that live in memory, for screenshots and UI tests. Never set in a release build.
     private(set) var isDemo = false
     #if DEBUG
+    /// Demo devices unlinked in this launch (LIME-343a).
+    var demoUnlinked: Set<String> = []
+    #endif
+    #if DEBUG
     /// Debug demo: a message that "arrives" in a chat that is open (LIME-134: a reload right after the chat opened).
     func demoReceive(_ conversationID: String, text: String) {
         guard let index = conversations.firstIndex(where: { $0.id == conversationID }) else { return }
@@ -1188,10 +1192,15 @@ final class ConversationStore {
         case "requests": path.append(MessagesRoute.requests)
         case "request-chat": path.append(MessagesRoute.requests); path.append("dm:ada")
         case "chat": path.append("dm:sam")
-        case "site-jam", "site-jam-band": demoSiteJam(screen: screen ?? "site-jam")   // LIME-286r2: the website's jam phone
-        case "site-call":   // LIME-286r: a four-person video call for the website
+        case "site-jam", "site-jam-band", "site-jam-locked": demoSiteJam(screen: screen ?? "site-jam")   // LIME-286r2: the website's jam phone
+        case "site-call", "site-call-mini":   // LIME-286r: a four-person video call for the website; `-mini`: the same call minimised over the Robotics regional chat (LIME-349c)
             demoSiteLink(screen: "site-link")
-            groupCalls.demoCall(people: 4, conversationID: conversations.first?.id ?? "grp:demo", cast: ["Maya Ortiz", "Mei Lin", "Lee Wong", "Sam Park"])
+            groupCalls.demoCall(people: 4, title: "Maya, Walt, Mrs Lindgren, Danny", conversationID: conversations.first?.id ?? "grp:demo", customName: true, cast: ["Maya Ortiz", "Walt Brennan", "Mrs Lindgren", "Danny Cruz"],
+                                userIDs: [meProvider().id, "walt", "lindgren", "danny"], stills: true, grid: true)
+            if screen == "site-call-mini", let team = conversations.first?.id {
+                groupCalls.minimize()
+                path.append(team)
+            }
         case let name? where name.hasPrefix("site-") && ["site-link", "site-chat", "site-group", "site-offline-waiting", "site-offline-passed", "site-offline-sent", "site-offline-internet"].contains(name): demoSiteLink(screen: name)   // LIME-286r
         case "chat-deleted-person":
             // Sam deleted his account (LIME-113c): the chat looks like any old chat; sending shows one quiet line.
