@@ -99,6 +99,12 @@ struct MacCommands: Commands {
             }
             .keyboardShortcut("s", modifiers: [.control, .command])
         }
+        CommandGroup(after: .sidebar) {
+            Divider()
+            Button("link") { store.select(.link) }.keyboardShortcut("1", modifiers: .command)
+            Button("call") { store.select(.call) }.keyboardShortcut("2", modifiers: .command)
+            Button("jam") { store.select(.jam) }.keyboardShortcut("3", modifiers: .command)
+        }
         CommandMenu("Chat") {
             Button("Next Chat") { move(by: 1) }.keyboardShortcut("]", modifiers: .command)
             Button("Previous Chat") { move(by: -1) }.keyboardShortcut("[", modifiers: .command)

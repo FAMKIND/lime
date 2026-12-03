@@ -82,17 +82,105 @@ private struct MacSignedInView: View {
     }
 }
 
-/// The Messages list: pinned first and unread numbers (ConversationRow), and a Requests entry when there are requests. ↑/↓ move the selection.
+/// The sidebar: the current section's name, its list (Messages for link), and the dock (link · call · jam) at the bottom.
 private struct MacSidebar: View {
+    @Environment(ConversationStore.self) private var store
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Text(MacSection.title(store.section)).font(Theme.title).foregroundStyle(Theme.text)
+                .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.vertical, 12)
+                .accessibilityAddTraits(.isHeader)
+            switch store.section {
+            case .link: MacMessagesList()
+            case .call, .jam: Spacer(minLength: 0)
+            }
+            MacDock()
+        }
+        .task { if store.isLoaded { await store.reload() } }
+    }
+}
+
+/// The names of the three sections as the sidebar's header shows them.
+enum MacSection {
+    static func title(_ section: ConversationStore.Section) -> String {
+        switch section {
+        case .link: "Messages"
+        case .call: "Calls"
+        case .jam: "jam"
+        }
+    }
+    static func symbol(_ section: ConversationStore.Section) -> String {
+        switch section {
+        case .link: TabSymbols.link
+        case .call: TabSymbols.call
+        case .jam: TabSymbols.jam
+        }
+    }
+}
+
+/// The dock (LIME-612): link · call · jam, as the phone's tab bar. A symbol over a lowercase word; the current one in the text colour, the others
+/// quieter (no lime fill). A small count on link (unread chats) and call (missed calls), not shown at accessibility text sizes.
+private struct MacDock: View {
+    @Environment(ConversationStore.self) private var store
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Divider()
+            HStack(spacing: 0) {
+                ForEach(ConversationStore.Section.allCases, id: \.self) { section in
+                    button(section)
+                }
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("sections")
+    }
+
+    private func badge(_ section: ConversationStore.Section) -> Int {
+        switch section {
+        case .link: store.unreadChatCount
+        case .call: store.missedCalls
+        case .jam: 0
+        }
+    }
+
+    private func button(_ section: ConversationStore.Section) -> some View {
+        let selected = store.section == section
+        let count = badge(section)
+        let shows = count > 0 && !typeSize.isAccessibilitySize
+        return Button { store.select(section) } label: {
+            VStack(spacing: 2) {
+                Image(systemName: MacSection.symbol(section)).environment(\.symbolVariants, .none).font(.system(size: 18)).frame(height: 24)
+                    .overlay(alignment: .topTrailing) {
+                        if shows {
+                            Text("\(count)").font(Theme.font(.caption2)).foregroundStyle(Theme.accentInk)
+                                .padding(.horizontal, 5).background(Theme.accent, in: Capsule())
+                                .offset(x: 12, y: -6)
+                        }
+                    }
+                Text(section.rawValue).font(Theme.caption)
+            }
+            .foregroundStyle(selected ? Theme.text : Theme.textSecondary)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(TabNames.spoken(section.rawValue) + (count > 0 ? (section == .call ? ", \(count) missed" : ", \(count) unread") : ""))
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityIdentifier("dock-\(section.rawValue)")
+    }
+}
+
+/// The Messages list: pinned first and unread numbers (ConversationRow), and a Requests entry when there are requests. ↑/↓ move the selection.
+private struct MacMessagesList: View {
     @Environment(ConversationStore.self) private var store
     @Environment(MacNavigation.self) private var nav
 
     var body: some View {
         @Bindable var nav = nav
-        VStack(spacing: 0) {
-        Text("Messages").font(Theme.title).foregroundStyle(Theme.text)
-            .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.vertical, 12)
-            .accessibilityAddTraits(.isHeader)
         List(selection: $nav.selection) {
             if !store.requests.isEmpty {
                 MacRequestsRow(count: store.requests.count)
@@ -116,8 +204,6 @@ private struct MacSidebar: View {
         // (a soft lime wash under the row, readable in light and dark), so the system's is turned clear.
         .tint(.clear)
         .accessibilityIdentifier("messages-list")
-        }
-        .task { if store.isLoaded { await store.reload() } }
     }
 }
 
@@ -150,7 +236,22 @@ private struct MacDetail: View {
 
     var body: some View {
         @Bindable var store = store
-        NavigationStack(path: $store.path) {
+        switch store.section {
+        case .link: linkDetail
+        case .call, .jam: placeholder
+        }
+    }
+
+    /// Until the section's own brief lands (LIME-613 calls, LIME-614 jam).
+    private var placeholder: some View {
+        Text(store.section == .call ? "calls are coming to the Mac" : "jam is coming to the Mac")
+            .font(Theme.title).foregroundStyle(Theme.textSecondary)
+            .frame(maxWidth: .infinity, maxHeight: .infinity).limeBackground()
+    }
+
+    private var linkDetail: some View {
+        @Bindable var store = store
+        return NavigationStack(path: $store.path) {
             Group {
                 if nav.selection == MacNavigation.requestsID {
                     RequestsView()
