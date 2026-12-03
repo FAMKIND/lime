@@ -82,17 +82,42 @@ final class MacNavigation {
     var selection: String?
     var columns: NavigationSplitViewVisibility = .all
     static let requestsID = "lime.requests"
+    /// The sheets the menu bar and the sidebar open (LIME-615): iOS's own `NewMessageSheet`, `SettingsView` and `AboutView`.
+    var showNewMessage = false
+    var showSettings = false
+    var showAbout = false
 }
 
-/// The Mac menu bar (SwiftUI `.commands`). lime: the system's About, Hide, Quit (no Settings yet). File: Close Window. Edit and Window: the system's.
-/// View: Show/Hide Sidebar. Chat: Next and Previous Chat. Help: the system's, no items yet.
+/// Search from the sidebar's field and the menu bar (⌘F): iOS's search screen of the section showing, in the detail pane.
+@MainActor
+enum MacSearch {
+    static func open(_ store: ConversationStore) {
+        switch store.section {
+        case .link: store.path = NavigationPath([MessagesRoute.search])
+        case .call: store.callPath = NavigationPath([CallSearchRoute()])
+        case .jam: store.jamSearching = true   // jam's page has its own search (its header)
+        }
+    }
+}
+
+/// The Mac menu bar (SwiftUI `.commands`). lime: About lime, Settings… (⌘,), Hide, Quit. File: Close Window. Edit: Find Messages… (⌘F)
+/// and the system's. View: Show/Hide Sidebar, link/call/jam (⌘1-3). Chat: New Message (⌘N), Next and Previous Chat. Window and Help: the system's.
 struct MacCommands: Commands {
     let nav: MacNavigation
     let store: ConversationStore
 
     var body: some Commands {
-        // Nothing to create yet: no File > New.
+        CommandGroup(replacing: .appInfo) {
+            Button("About lime") { nav.showAbout = true }
+        }
+        CommandGroup(replacing: .appSettings) {
+            Button("Settings…") { nav.showSettings = true }.keyboardShortcut(",", modifiers: .command)
+        }
+        // The File menu's "new" slot cannot be filled on Catalyst (an item there is dropped, or with ⌘N the app aborts at launch): New Message is in Chat.
         CommandGroup(replacing: .newItem) {}
+        CommandGroup(after: .pasteboard) {
+            Button("Find Messages…") { MacSearch.open(store) }.keyboardShortcut("f", modifiers: .command)
+        }
         CommandGroup(replacing: .sidebar) {
             Button(nav.columns == .detailOnly ? "Show Sidebar" : "Hide Sidebar") {
                 nav.columns = nav.columns == .detailOnly ? .all : .detailOnly
@@ -106,6 +131,7 @@ struct MacCommands: Commands {
             Button("jam") { store.select(.jam) }.keyboardShortcut("3", modifiers: .command)
         }
         CommandMenu("Chat") {
+            Button("New Message") { nav.showNewMessage = true }.keyboardShortcut("n", modifiers: [.command, .shift])
             Button("Next Chat") { move(by: 1) }.keyboardShortcut("]", modifiers: .command)
             Button("Previous Chat") { move(by: -1) }.keyboardShortcut("[", modifiers: .command)
         }

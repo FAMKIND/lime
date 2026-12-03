@@ -4,6 +4,8 @@ import SwiftUI
 struct MacRootView: View {
     @Environment(AccountSession.self) private var session
     @Environment(ConversationStore.self) private var store
+    @Environment(MacNavigation.self) private var nav
+    @Environment(NotificationCoordinator.self) private var notifications
 
     var body: some View {
         Group {
@@ -20,10 +22,30 @@ struct MacRootView: View {
         .alert("Group call", isPresented: Binding(get: { store.groupCalls.notice != nil }, set: { if !$0 { store.groupCalls.notice = nil } })) {
             Button("OK", role: .cancel) {}
         } message: { Text(store.groupCalls.notice ?? "") }
+        // New Message, Settings and About (LIME-615), from the sidebar and the menu bar; only while signed in.
+        .sheet(isPresented: Binding(get: { nav.showNewMessage && session.phase == .signedIn }, set: { nav.showNewMessage = $0 }), onDismiss: { store.newMessageDismissals += 1 }) { NewMessageSheet().modifier(sheetEnvironment) }
+        .sheet(isPresented: Binding(get: { nav.showSettings && session.phase == .signedIn }, set: { nav.showSettings = $0 })) { SettingsView().modifier(sheetEnvironment) }
+        .sheet(isPresented: Binding(get: { nav.showAbout && session.phase == .signedIn }, set: { nav.showAbout = $0 })) { AboutView().modifier(sheetEnvironment) }
         .overlay(alignment: .top) { GroupIncomingBanner() }
-        .sheet(isPresented: Binding(get: { store.groupCalls.invite != nil && !store.groupCalls.inCall }, set: { if !$0 { store.groupCalls.dismissInvite() } })) { GroupInviteSheet() }
-        .fullScreenCover(isPresented: Binding(get: { store.groupCalls.inCall && !store.groupCalls.minimized }, set: { _ in })) { GroupCallView() }
-        .fullScreenCover(isPresented: Binding(get: { store.calls.inCall && !store.calls.minimized }, set: { _ in })) { CallView() }
+        .sheet(isPresented: Binding(get: { store.groupCalls.invite != nil && !store.groupCalls.inCall }, set: { if !$0 { store.groupCalls.dismissInvite() } })) { GroupInviteSheet().modifier(sheetEnvironment) }
+        .fullScreenCover(isPresented: Binding(get: { store.groupCalls.inCall && !store.groupCalls.minimized }, set: { _ in })) { GroupCallView().modifier(sheetEnvironment) }
+        .fullScreenCover(isPresented: Binding(get: { store.calls.inCall && !store.calls.minimized }, set: { _ in })) { CallView().modifier(sheetEnvironment) }
+    }
+}
+
+/// What a presented sheet or cover needs. On Mac Catalyst a sheet shown from the root did not see the objects the scene provides (the app aborted with
+/// "No Observable object of type AccountSession found"), so the root hands them over by name.
+private extension MacRootView {
+    var sheetEnvironment: SheetEnvironment { SheetEnvironment(store: store, session: session, notifications: notifications, nav: nav) }
+}
+
+private struct SheetEnvironment: ViewModifier {
+    let store: ConversationStore
+    let session: AccountSession
+    let notifications: NotificationCoordinator
+    let nav: MacNavigation
+    func body(content: Content) -> some View {
+        content.environment(store).environment(session).environment(notifications).environment(nav)
     }
 }
 
@@ -112,12 +134,42 @@ private struct MacSignedInView: View {
 /// The sidebar: the current section's name, its list (Messages for link), and the dock (link · call · jam) at the bottom.
 private struct MacSidebar: View {
     @Environment(ConversationStore.self) private var store
+    @Environment(MacNavigation.self) private var nav
+
+    /// A search field at the top of the sidebar, as in Apple Messages. Tapping it opens iOS's search screen in the detail pane (⌘F does too).
+    private var searchField: some View {
+        Button { MacSearch.open(store) } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").accessibilityHidden(true)
+                Text("Search").font(Theme.body)
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(Theme.textSecondary)
+            .padding(.horizontal, 12).frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .padding(.horizontal, 12).padding(.bottom, 8)
+        .accessibilityLabel("Search").accessibilityHint("Opens search in the detail pane").accessibilityIdentifier("messages-search-button")
+    }
 
     var body: some View {
         VStack(spacing: 0) {
-            Text(MacSection.title(store.section)).font(Theme.title).foregroundStyle(Theme.text)
-                .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.vertical, 12)
-                .accessibilityAddTraits(.isHeader)
+            HStack {
+                Text(MacSection.title(store.section)).font(Theme.title).foregroundStyle(Theme.text)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 8)
+                if store.section == .link {
+                    // As Apple Messages: the compose button at the top of the list.
+                    Button { nav.showNewMessage = true } label: {
+                        Image(systemName: "square.and.pencil").environment(\.symbolVariants, .none).font(.system(size: 18)).foregroundStyle(Theme.text)
+                            .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("New message").accessibilityIdentifier("new-message-button")
+                }
+            }
+            .padding(.leading, 16).padding(.trailing, 8).padding(.top, 4)
+            if store.section != .jam { searchField }
             switch store.section {
             case .link: MacMessagesList()
             case .call:
@@ -371,6 +423,12 @@ private struct MacDetail: View {
             .navigationDestination(for: ThreadTarget.self) { ThreadView(target: $0).limeBack() }
             .navigationDestination(for: GroupTarget.self) { GroupDetailsView(target: $0) }
             .navigationDestination(for: ProfileRoute.self) { ProfileView(route: $0) }
+            .navigationDestination(for: MessagesRoute.self) { route in
+                switch route {
+                case .requests: RequestsView().limeBack()
+                case .search: MessageSearchScreen()
+                }
+            }
         }
     }
 }
