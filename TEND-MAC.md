@@ -184,3 +184,15 @@ For plot: ask 8(6) can be closed as not reproduced on the Mac. Ask 11 (split `Re
 **One more thing seen:** the **first** `xcodebuild test` after a fresh `handover.sh` failed earlier, at `MacWindowTests.swift:30-31` (`send-button` not found / "Failed to click"), the same flake as the first run after LIME-SYNC-M1. The next run passed that step. Both times it came straight after `handover.sh` made fresh sessions. Not investigated (out of scope).
 
 For plot: the echo check is strict now and `test.sh` stops with the partner's reason. The `send-button` flake after a fresh hand-over is real (twice); a later brief could make the test wait for the composer to be ready (e.g. wait for the text view to be hittable and for the button's enabled state) instead of a fixed timeout.
+
+## LIME-SYNC-M2 (2026-12-03, MAC NIGHT 1): merge main, keep Catalyst building
+
+**Survey:** `git diff origin/mac...origin/main --stat -- mac/ TEND-MAC.md` was empty (nothing under `mac/` moved on `main`). `core/` changed (22 files: `client/link/history.rs`, `own_devices.rs`, `linked_device.rs`, `keys.rs`, store migrations and others), so `mac/build-core.sh` had to run. No competing `cargo`/`xcodebuild`/`swift-frontend` was running at the start.
+
+**The merge:** `git merge --no-ff origin/main` (35 commits): **no conflicts**, commit `c0ad3b9c` `Merge main into mac (LIME-SYNC-M2)`. No `chore(mac): adapt to main` commit was needed.
+
+**Checks on the merged tree:** `cargo test --workspace` in `core/`: 595 + 36 + 12 passed, 0 failed. `mac/build-core.sh`: ok. `mac/generate.sh`: exit 0. Mac **Debug and Release builds: BUILD SUCCEEDED, 0 warnings, 0 errors** (Catalyst compiled `LinkFactory.swift` and all the new `ios/` files with no patch). `mac/tools/selftest/build.sh`: "lime core 0.1.0 / Encryption self-test: passed". `git diff origin/main --stat -- ios/ android/ site/ supabase/ server/ core/` is empty.
+
+**Launch:** the app opened signed in as Ada Mac (`handover.sh`, `-lime-use-test-account`), the Messages list loaded with Ben Mac and Cleo Mac, so the stores still open after 340/341's local changes. No partner start. Screenshot `docs/design/mac/sync-m2.png` (window only). **Note:** the app was built from the working tree that already held LIME-612's dock (written while core tests ran), so the shot shows the dock at the bottom of the sidebar; the merge itself changes nothing visible. The builds above likewise include the 612 edits (a superset of the merge; any failure would have shown as a compile error in `ios/` code, and there was none).
+
+For plot: nothing needed from plot-iOS: the Catalyst patch mechanism stays dropped. A merge of 35 commits plus a cold-ish core rebuild took about 25 minutes wall-clock (core tests 6 min, core release builds ~10 min, Xcode Debug build ~8 min).
