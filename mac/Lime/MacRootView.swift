@@ -123,7 +123,7 @@ private struct MacSidebar: View {
             case .call:
                 // iOS's call history as it is, in this column. It paints the theme background itself, so the sidebar's wash is off on this section.
                 CallHistoryView()
-            case .jam: Spacer(minLength: 0)
+            case .jam: MacJamList()
             }
             MacDock()
         }
@@ -204,6 +204,65 @@ private struct MacDock: View {
     }
 }
 
+/// jam's sidebar (LIME-614): the choices iOS's jam page has on its filter row (All · Posts · Articles · Podcasts · Drafts · Discover) and the Saved
+/// filter. Choosing one sets `store.jamSegment` / `store.jamFilter` exactly as the page's own controls do; the page (the detail pane) follows.
+private struct MacJamList: View {
+    @Environment(ConversationStore.self) private var store
+    @AppStorage(JamSaved.key) private var savedList: String = ""   // redraws when something is saved
+
+    private var savedOnly: Bool { store.jamFilter.saved }
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 2) {
+                ForEach(JamSegment.allCases.filter { $0 != .discover || store.openPostsEnabled }, id: \.self) { segment in
+                    row(segment.title, symbol: Self.symbol(segment), on: store.jamSegment == segment && !savedOnly, id: "jam-side-\(segment.title)") {
+                        store.jamFilter.saved = false
+                        store.jamSegment = segment
+                        store.jamPath = NavigationPath()
+                    }
+                }
+                row("Saved", symbol: "bookmark", on: savedOnly, id: "jam-side-Saved") {
+                    store.jamSegment = .all
+                    store.jamFilter = JamFilter(saved: true)
+                    store.jamPath = NavigationPath()
+                }
+            }
+            .padding(.horizontal, 8).padding(.top, 4)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("jam-list")
+    }
+
+    private func row(_ title: String, symbol: String, on: Bool, id: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Image(systemName: symbol).environment(\.symbolVariants, .none).font(.system(size: 16)).frame(width: 24).accessibilityHidden(true)
+                Text(title).font(Theme.body)
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(on ? Theme.text : Theme.textSecondary)
+            .padding(.horizontal, 12).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .background(on ? Theme.accent.opacity(0.3) : Color.clear, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
+        .accessibilityIdentifier(id)
+    }
+
+    private static func symbol(_ segment: JamSegment) -> String {
+        switch segment {
+        case .all: "square.stack"
+        case .posts: "text.bubble"
+        case .articles: "doc.text"
+        case .podcasts: "waveform"
+        case .drafts: "pencil.line"
+        case .discover: "safari"
+        }
+    }
+}
+
 /// The Messages list: pinned first and unread numbers (ConversationRow), and a Requests entry when there are requests. ↑/↓ move the selection.
 private struct MacMessagesList: View {
     @Environment(ConversationStore.self) private var store
@@ -269,7 +328,7 @@ private struct MacDetail: View {
         switch store.section {
         case .link: linkDetail
         case .call: callDetail
-        case .jam: placeholder
+        case .jam: JamPage().callMiniPlayerInset()   // owns its NavigationStack on `store.jamPath`, as on the phone
         }
     }
 
@@ -281,23 +340,14 @@ private struct MacDetail: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity).limeBackground()
                 .callMiniPlayerInset()
                 .navigationDestination(for: CallSearchRoute.self) { _ in MessageSearchScreen(callsFirst: true).callMiniPlayerInset() }
-                .navigationDestination(for: Conversation.ID.self) { ChatView(conversationID: $0).environment(\.chatIsPaneRoot, true) }
-                .navigationDestination(for: ChatTarget.self) {
-                    ChatView(conversationID: $0.conversationID, focusMessageID: $0.messageID, focusWords: $0.words).environment(\.chatIsPaneRoot, true)
-                }
+                .navigationDestination(for: Conversation.ID.self) { ChatView(conversationID: $0) }
+                .navigationDestination(for: ChatTarget.self) { ChatView(conversationID: $0.conversationID, focusMessageID: $0.messageID, focusWords: $0.words) }
                 .navigationDestination(for: ThreadTarget.self) { ThreadView(target: $0).limeBack() }
                 .navigationDestination(for: GroupTarget.self) { GroupDetailsView(target: $0).callMiniPlayerInset() }
                 .navigationDestination(for: ProfileRoute.self) { ProfileView(route: $0).callMiniPlayerInset() }
                 .navigationDestination(for: OrgRoute.self) { OrgProfileView(route: $0).callMiniPlayerInset() }
                 .navigationDestination(for: SharedListRoute.self) { SharedListView(route: $0).callMiniPlayerInset().limeBack() }
         }
-    }
-
-    /// Until the jam's brief lands (LIME-614).
-    private var placeholder: some View {
-        Text("jam is coming to the Mac")
-            .font(Theme.title).foregroundStyle(Theme.textSecondary)
-            .frame(maxWidth: .infinity, maxHeight: .infinity).limeBackground()
     }
 
     private var linkDetail: some View {
